@@ -1,4 +1,5 @@
 'use strict';
+// Notes 后端用例：账本写入、原子写、文件夹、save_note 工具、AI 整理与中止协作。
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -57,6 +58,8 @@ reported(test, 'UT-S01-01', '创建笔记写入账本', async () => {
     assert.equal(row.title, 'Fractions');
     assert.equal(row.created_at, row.updated_at);
     assert.equal(row.source.kind, 'manual');
+    // 写成功后必须广播变更事件，供笔记库视图刷新
+    assert.deepEqual(h.events, [{ topic: 'notes-changed', data: { reason: 'create' } }]);
   } finally { h.close(); }
 });
 
@@ -66,29 +69,42 @@ reported(test, 'UT-S01-02', '账本读时合并与坏行容错', async () => {
     fs.mkdirSync(h.directory, { recursive: true });
     const older = { id: 'n1', title: 'Old', body: 'old body', created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z', folder_id: null, tags: [], source: { kind: 'manual' } };
     const newer = { ...older, title: 'New', body: 'new body', updated_at: '2026-02-02T00:00:00.000Z' };
-    fs.writeFileSync(path.join(h.directory, 'notes.jsonl'), [JSON.stringify(older), '{not json', JSON.stringify(newer), ''].join('\n'));
+    // 指向已删除文件夹的悬空 folder_id，读侧必须归一化为 null
+    const dangling = { ...older, id: 'n2', title: 'Dangling', folder_id: 'ghost-folder' };
+    fs.writeFileSync(path.join(h.directory, 'notes.jsonl'), [JSON.stringify(older), '{not json', JSON.stringify(newer), JSON.stringify(dangling), ''].join('\n'));
     const listed = await h.call('notes.list');
-    assert.equal(listed.notes.length, 1);
+    assert.equal(listed.notes.length, 2);
     assert.equal(listed.notes[0].title, 'New');
     assert.equal(listed.notes[0].body, 'new body');
+    const orphan = listed.notes.find(note => note.id === 'n2');
+    assert.equal(orphan.folder_id, null);
   } finally { h.close(); }
 });
 
 reported(test, 'UT-S01-03', '原子写无半写状态', async () => {
-  const h = fixture({ hooks: { beforeAppend() { throw new Error('simulated crash before the write'); } } });
+  const h = fixture();
   try {
-    await h.call('notes.create', { title: 'First', body: 'body', source: source() }).catch(() => {});
-    // The failing write leaves the ledger untouched and no temporary file behind.
-    const files = fs.readdirSync(h.directory);
-    assert.equal(files.filter(file => file.endsWith('.tmp')).length, 0);
-    assert.equal(fs.existsSync(path.join(h.directory, 'notes.jsonl')), false);
-    // A retry without the fault succeeds.
+    const created = await h.call('notes.create', { title: 'First', body: 'body', source: source() });
+    // 在 rename 之前注入故障：旧账本必须完好，且不留临时文件残留
+    const faulty = fixture({
+      directory: h.directory,
+      hooks: { beforeRename(file) { if (String(file).endsWith('notes.jsonl')) throw new Error('simulated crash before the rename'); } },
+    });
+    try {
+      await assert.rejects(() => faulty.call('notes.create', { title: 'Second', body: 'body', source: source() }), /simulated crash/);
+      const files = fs.readdirSync(h.directory);
+      assert.equal(files.filter(file => file.endsWith('.tmp')).length, 0);
+      const raw = fs.readFileSync(path.join(h.directory, 'notes.jsonl'), 'utf8').trim().split('\n');
+      assert.equal(raw.length, 1);
+      assert.equal(JSON.parse(raw[0]).id, created.note.id);
+    } finally { faulty.close(); }
+    // 故障消失后重试成功
     const retry = fixture({ directory: h.directory });
     try {
-      const created = await retry.call('notes.create', { title: 'First', body: 'body', source: source() });
-      assert.equal(created.note.title, 'First');
+      const again = await retry.call('notes.create', { title: 'Second', body: 'body', source: source() });
+      assert.equal(again.note.title, 'Second');
       const listed = await retry.call('notes.list');
-      assert.equal(listed.notes.length, 1);
+      assert.equal(listed.notes.length, 2);
     } finally { retry.close(); }
   } finally { h.close(); }
 });
@@ -126,6 +142,11 @@ reported(test, 'UT-S01-05', '文件夹创建与笔记归入', async () => {
     assert.equal(filtered.notes[0].id, created.note.id);
     const other = await h.call('notes.list', { folderId: 'missing' });
     assert.equal(other.notes.length, 0);
+    // 删除文件夹后，笔记内容保留但文件夹引用被清空
+    await h.call('notes.folder.delete', { id: folder.folder.id });
+    const afterDelete = await h.call('notes.list');
+    assert.equal(afterDelete.notes.length, 1);
+    assert.equal(afterDelete.notes[0].folder_id, null);
   } finally { h.close(); }
 });
 
@@ -137,6 +158,8 @@ reported(test, 'UT-S01-06', 'save_note 工具参数校验', async () => {
     assert.equal(tools.length, 1);
     const tool = tools[0];
     assert.equal(tool.name, 'save_note');
+    // 宿主装配原生工具时要求 label 为字符串
+    assert.equal(tool.label, 'Save note');
     const blank = await tool.execute('call-1', { title: '  ', body: 'body' });
     assert.equal(blank.isError, true);
     assert.ok(blank.details.problems.some(problem => problem.includes('title')));
@@ -152,6 +175,8 @@ reported(test, 'UT-S01-06', 'save_note 工具参数校验', async () => {
     assert.equal(notes.notes.length, 1);
     assert.equal(notes.notes[0].source.kind, 'agent');
     assert.equal(notes.notes[0].source.session_id, 'chat-42');
+    // 工具落库同样要广播变更事件
+    assert.ok(h.events.some(event => event.topic === 'notes-changed' && event.data.reason === 'save_note'));
   } finally { h.close(); }
 });
 
@@ -164,6 +189,53 @@ reported(test, 'UT-S01-07', 'AI 整理模型不可用', async () => {
     assert.equal(listed.notes[0].body, 'Original body.');
     assert.equal(listed.notes[0].updated_at, created.note.updated_at);
   } finally { h.close(); }
+  // 目录里没有该模型：诚实报错且不改正文
+  const missingEntry = fixture({
+    inference: {
+      catalog: async () => ({ slots: { cheap: { model: { provider: 'test', id: 'gone' } } }, models: [], providers: [] }),
+      complete: async () => { throw new Error('must not be called'); },
+    },
+  });
+  try {
+    const created = await missingEntry.call('notes.create', { title: 'Draft', body: 'Original body.', source: source() });
+    await assert.rejects(() => missingEntry.call('notes.refine', { id: created.note.id }), /not available in the host catalog/);
+    const listed = await missingEntry.call('notes.list');
+    assert.equal(listed.notes[0].body, 'Original body.');
+  } finally { missingEntry.close(); }
+  // 连接没有密钥：诚实报错且不改正文
+  const noKey = fixture({
+    inference: {
+      catalog: async () => ({
+        slots: { cheap: { model: { provider: 'test', id: 'cheap-model' } } },
+        models: [{ provider: 'test', id: 'cheap-model', supportedLevels: ['off'] }],
+        providers: [{ id: 'test', keyPresent: false }],
+      }),
+      complete: async () => { throw new Error('must not be called'); },
+    },
+  });
+  try {
+    const created = await noKey.call('notes.create', { title: 'Draft', body: 'Original body.', source: source() });
+    await assert.rejects(() => noKey.call('notes.refine', { id: created.note.id }), /no API key/);
+    const listed = await noKey.call('notes.list');
+    assert.equal(listed.notes[0].body, 'Original body.');
+  } finally { noKey.close(); }
+  // 思考档位不在模型支持范围内：诚实报错且不改正文
+  const badLevel = fixture({
+    inference: {
+      catalog: async () => ({
+        slots: { cheap: { model: { provider: 'test', id: 'cheap-model' }, thinkingLevel: 'max' } },
+        models: [{ provider: 'test', id: 'cheap-model', supportedLevels: ['off', 'low'] }],
+        providers: [{ id: 'test', keyPresent: true }],
+      }),
+      complete: async () => { throw new Error('must not be called'); },
+    },
+  });
+  try {
+    const created = await badLevel.call('notes.create', { title: 'Draft', body: 'Original body.', source: source() });
+    await assert.rejects(() => badLevel.call('notes.refine', { id: created.note.id }), /does not support the thinking level/);
+    const listed = await badLevel.call('notes.list');
+    assert.equal(listed.notes[0].body, 'Original body.');
+  } finally { badLevel.close(); }
 });
 
 reported(test, 'UT-S01-08', 'AI 整理确认后应用', async () => {
@@ -184,7 +256,11 @@ reported(test, 'UT-S01-08', 'AI 整理确认后应用', async () => {
     assert.match(preview.refined, /Clear body\./);
     assert.equal(request.purpose, 'user');
     assert.equal(request.model.provider, 'test');
-    // The preview never writes anything.
+    assert.equal(request.model.id, 'cheap-model');
+    // 用户消息必须带时间戳，否则宿主的消息契约不成立
+    assert.equal(typeof request.context.messages[0].timestamp, 'number');
+    assert.ok(request.context.messages[0].timestamp > 0);
+    // 预览不写任何数据
     const untouched = await h.call('notes.list');
     assert.equal(untouched.notes[0].body, 'Original body.');
     assert.equal(untouched.notes[0].updated_at, created.note.updated_at);
@@ -205,6 +281,13 @@ reported(test, 'UT-S01-09', '溯源字段生成', async () => {
     assert.deepEqual(created.note.source, {
       kind: 'session', session_id: 's-1', message_id: 'm-7', session_title: 'Fractions', captured_text: 'Session excerpt.',
     });
+    // 无助手消息的会话：message_id 允许为空，标题缺失时回退
+    const fallback = await h.call('notes.create', {
+      title: 'No assistant', body: 'body.',
+      source: { kind: 'session', session_id: 's-2', message_id: '', session_title: '' },
+    });
+    assert.equal(fallback.note.source.message_id, '');
+    assert.equal(fallback.note.source.session_title, 'Untitled session');
   } finally { h.close(); }
 });
 
@@ -241,6 +324,7 @@ reported(test, 'ST-S01-02', 'agent 代记端到端', async () => {
   const h = fixture();
   try {
     const tools = h.toolFactories[0].create({ chatId: 'chat-teach-9', agent: 'teacher' });
+    assert.equal(tools[0].label, 'Save note');
     const result = await tools[0].execute('call-9', { title: 'Derivation', body: 'Induction on n.', captured_text: 'the induction step' });
     assert.notEqual(result.isError, true);
     assert.match(result.content[0].text, /Saved note "Derivation"/);
@@ -251,6 +335,7 @@ reported(test, 'ST-S01-02', 'agent 代记端到端', async () => {
     assert.equal(listed.notes[0].source.kind, 'agent');
     assert.equal(listed.notes[0].source.session_id, 'chat-teach-9');
     assert.equal(listed.notes[0].source.captured_text, 'the induction step');
+    assert.ok(h.events.some(event => event.topic === 'notes-changed' && event.data.reason === 'save_note'));
   } finally { h.close(); }
 });
 

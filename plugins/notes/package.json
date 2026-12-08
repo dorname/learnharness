@@ -7,6 +7,6 @@
   "license": "AGPL-3.0-only",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node scripts/clean-results.mjs && node --test tests/*.test.cjs"
+    "test": "node scripts/clean-results.mjs && node --test --test-concurrency=8 tests/*.test.cjs"
   }
 }

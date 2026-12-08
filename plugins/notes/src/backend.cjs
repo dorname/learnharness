@@ -1,7 +1,6 @@
 'use strict';
-// Notes plugin backend: private operations for the notes view, the save_note
-// agent tool, and one-shot model refinement. Every write goes through the
-// plugin-owned ledger under ctx.dataDirectory.
+// Notes 插件后端：笔记库视图的私有操作、save_note 代记工具，以及一次性模型整理。
+// 所有数据都落在 ctx.dataDirectory 下的插件自有账本里。
 const fs = require('node:fs');
 const path = require('node:path');
 const { openStore, atomicWrite, TITLE_LIMIT, BODY_LIMIT } = require('./store.cjs');
@@ -65,6 +64,16 @@ function createBackend(ctx, options = {}) {
     await Promise.resolve();
     if (disposed || ctx.signal?.aborted) throw abortError();
   };
+  // 串行写队列：所有写操作排成一条 Promise 链，保证账本写入互不覆盖、顺序确定。
+  // 前一次写失败不会阻塞后续写，只把失败传递给对应调用方。
+  let writeQueue = Promise.resolve();
+  function enqueueWrite(task) {
+    const run = writeQueue.then(task, task);
+    writeQueue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+  // 写成功后通知前端视图刷新（宿主 ctx.events.emit，主题非法时才由宿主抛错）
+  const notify = reason => { ctx.events?.emit?.('notes-changed', { reason }); };
   const snapshot = () => ({ notes: store.notes(), folders: store.folders() });
 
   function register(name, handler) {
@@ -74,6 +83,16 @@ function createBackend(ctx, options = {}) {
       return handler(input);
     });
   }
+  // 写操作统一入队：进入队列后再次校验存活状态，写完再校验一次，最后广播变更事件
+  function registerWrite(name, reason, handler) {
+    register(name, input => enqueueWrite(async () => {
+      await alive();
+      const result = await handler(input);
+      await alive();
+      notify(reason);
+      return result;
+    }));
+  }
 
   register('notes.list', input => {
     const folderId = input.folderId === undefined || input.folderId === null ? null : String(input.folderId);
@@ -82,34 +101,34 @@ function createBackend(ctx, options = {}) {
     const sorted = [...notes].sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
     return { notes: sorted, folders: state.folders };
   });
-  register('notes.create', input => {
+  registerWrite('notes.create', 'create', input => {
     const note = store.createNote({ title: input.title, body: input.body, source: input.source, folder_id: input.folderId ?? null });
     return { note, ...snapshot() };
   });
-  register('notes.update', input => {
+  registerWrite('notes.update', 'update', input => {
     const note = store.updateNote(input.id, { title: input.title, body: input.body, folder_id: input.folderId });
     return { note, ...snapshot() };
   });
-  register('notes.delete', input => {
+  registerWrite('notes.delete', 'delete', input => {
     store.deleteNote(input.id);
     return { deleted: true, id: input.id, ...snapshot() };
   });
-  register('notes.folder.create', input => {
+  registerWrite('notes.folder.create', 'folder.create', input => {
     const folder = store.createFolder({ name: input.name, parent_id: input.parentId ?? null });
     return { folder, ...snapshot() };
   });
-  register('notes.folder.rename', input => {
+  registerWrite('notes.folder.rename', 'folder.rename', input => {
     const folder = store.renameFolder(input.id, input.name);
     return { folder, ...snapshot() };
   });
-  register('notes.folder.delete', input => {
+  registerWrite('notes.folder.delete', 'folder.delete', input => {
     const result = store.deleteFolder(input.id);
     return { ...result, ...snapshot() };
   });
-  register('notes.export', input => {
+  registerWrite('notes.export', 'export', input => {
     const exported = store.exportNote(input.id);
-    // The exported Markdown is a real file the learner can hand to the host
-    // extraction pipeline; it lives beside the plugin data, never in core data.
+    // 导出的 Markdown 是学习者可以交给宿主抽取流程的真实文件，
+    // 它与插件数据同目录存放，不会写进核心数据目录。
     const exportsDirectory = path.join(ctx.dataDirectory, 'exports');
     fs.mkdirSync(exportsDirectory, { recursive: true });
     const file = path.join(exportsDirectory, exported.fileName);
@@ -117,19 +136,33 @@ function createBackend(ctx, options = {}) {
     return { ...exported, path: file };
   });
 
-  // One-shot refinement: the preview never touches the note; the learner
-  // confirms the replacement in the view before anything is written.
+  // 一次性整理：只返回预览，绝不改写笔记正文，
+  // 学习者在视图里确认后才由 notes.update 落库。
   register('notes.refine', async input => {
     const note = store.note(input.id);
     const catalog = await ctx.inference.catalog();
     await alive();
-    const pinned = catalog?.slots?.cheap?.model;
-    const entry = pinned && catalog?.models?.find(model => model.provider === pinned.provider && model.id === pinned.id);
-    if (!pinned || !entry) fail('No model is configured for notes. Configure a model in Settings → Agent → Models, then try again.');
-    const spec = { ...pinned, ...(catalog.slots?.cheap?.thinkingLevel ? { thinkingLevel: catalog.slots.cheap.thinkingLevel } : {}) };
+    // 优先用 cheap 槽位；未配置时回退到用户已配置的默认模型，不静默伪造模型
+    const pin = catalog?.slots?.cheap ?? catalog?.defaults ?? null;
+    const model = pin?.model;
+    if (!model || typeof model.provider !== 'string' || !model.provider || typeof model.id !== 'string' || !model.id) {
+      fail('No model is configured for notes. Configure a model in Settings → Agent → Models, then try again.');
+    }
+    const entry = (catalog?.models ?? []).find(item => item && item.provider === model.provider && item.id === model.id);
+    if (!entry) fail(`The model ${model.provider}/${model.id} is not available in the host catalog. Choose another model in Settings → Agent → Models.`);
+    // 宿主目录里 provider 的 keyPresent 为 false 表示连接没有可用密钥，调用必然失败
+    const provider = (catalog?.providers ?? []).find(item => item && item.id === model.provider);
+    if (provider && provider.keyPresent === false) {
+      fail(`The ${model.provider} connection has no API key. Add it in Settings → Agent → Models, then try again.`);
+    }
+    const thinkingLevel = pin.thinkingLevel;
+    if (thinkingLevel && Array.isArray(entry.supportedLevels) && entry.supportedLevels.length && !entry.supportedLevels.includes(thinkingLevel)) {
+      fail(`The model ${model.provider}/${model.id} does not support the thinking level "${thinkingLevel}". Choose another model or level in Settings → Agent → Models.`);
+    }
+    const spec = { provider: model.provider, id: model.id, ...(thinkingLevel ? { thinkingLevel } : {}) };
     const message = await ctx.inference.complete({
       model: spec,
-      context: { systemPrompt: REFINE_PROMPT, messages: [{ role: 'user', content: note.body }] },
+      context: { systemPrompt: REFINE_PROMPT, messages: [{ role: 'user', content: note.body, timestamp: Date.now() }] },
       purpose: 'user',
       signal: ctx.signal,
     });
@@ -148,18 +181,26 @@ function createBackend(ctx, options = {}) {
     create(context) {
       return [{
         name: 'save_note',
+        // label 是宿主装配原生工具时的必填字段（src/server/plugin-host.ts 校验）
+        label: 'Save note',
         description: 'Record one learner note in the Notes plugin. Use it only when the learner explicitly asks you to remember or note something.',
         parameters: saveNoteParameters,
         async execute(_toolCallId, input, signal) {
           const problems = problemsFor(input);
           if (problems.length) return invalidInputResult(problems);
           if (disposed || ctx.signal?.aborted || signal?.aborted) throw abortError();
-          // The session identity comes from the host-injected turn context, never
-          // from what the model reported.
-          const note = store.createNote({
-            title: input.title.trim(),
-            body: input.body,
-            source: { kind: 'agent', session_id: context.chatId, chat_id: context.chatId, captured_text: textOf(input.captured_text) },
+          // 会话身份只取宿主注入的回合上下文，绝不采信模型自报的值
+          const note = await enqueueWrite(async () => {
+            await alive();
+            if (disposed || ctx.signal?.aborted || signal?.aborted) throw abortError();
+            const created = store.createNote({
+              title: input.title.trim(),
+              body: input.body,
+              source: { kind: 'agent', session_id: context.chatId, chat_id: context.chatId, captured_text: textOf(input.captured_text) },
+            });
+            await alive();
+            notify('save_note');
+            return created;
           });
           return {
             content: [{ type: 'text', text: `Saved note "${note.title}" at ${note.updated_at}.` }],

@@ -1,7 +1,7 @@
 'use strict';
-// Notes ledger storage: an append-only JSONL ledger for notes and an atomically
-// replaced folders.json. The plugin owns this schema; reads tolerate damaged
-// ledger lines, writes never leave a half-written file behind.
+// 笔记账本存储：notes.jsonl 为追加式 JSONL 账本（保留同一 id 的最新行与 tombstone），
+// folders.json 为整体替换的文件。所有写路径都是「同目录临时文件 + fsync + rename」原子替换，
+// 因此失败的写入不会留下半写状态，也不会留下临时文件残留。
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
@@ -18,14 +18,16 @@ const text = (value, label, limit) => {
   return value;
 };
 
-// Replace a file in one step: a temporary file plus rename. A failed write
-// never replaces the previous content and leaves no temporary file behind.
-function atomicWrite(file, content) {
+// 原子替换写：先写同目录临时文件并 fsync，再 rename 覆盖目标。
+// options.beforeRename 用于故障注入：注入点位于「临时文件已落盘」与「rename」之间，
+// 触发后旧文件保持完好，临时文件在 finally 中被清理。
+function atomicWrite(file, content, options = {}) {
   const temporary = `${file}.${randomUUID()}.tmp`;
   let fd;
   try {
     fd = fs.openSync(temporary, 'wx', 0o600);
     fs.writeFileSync(fd, content); fs.fsyncSync(fd); fs.closeSync(fd); fd = undefined;
+    options.beforeRename?.(file);
     fs.renameSync(temporary, file);
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
@@ -33,14 +35,18 @@ function atomicWrite(file, content) {
   }
 }
 
+// 溯源信息：会话来源允许没有助手消息（message_id 为空串），
+// 会话标题缺失时回退到 'Untitled session'，避免无助手消息的会话捕获直接报错。
 function noteSource(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail('A note needs a source.');
   const kind = value.kind;
   if (kind === 'manual') return { kind: 'manual' };
   if (kind === 'session') {
     const sessionId = text(value.session_id, 'Session ID', 200);
-    const messageId = text(value.message_id, 'Message ID', 200);
-    const sessionTitle = text(value.session_title, 'Session title', 500);
+    const messageId = typeof value.message_id === 'string' ? value.message_id.slice(0, 200) : '';
+    const sessionTitle = typeof value.session_title === 'string' && value.session_title.trim()
+      ? value.session_title.slice(0, 500)
+      : 'Untitled session';
     return { kind: 'session', session_id: sessionId, message_id: messageId, session_title: sessionTitle,
       captured_text: typeof value.captured_text === 'string' ? value.captured_text : '' };
   }
@@ -52,8 +58,7 @@ function noteSource(value) {
   fail('Unknown note source.');
 }
 
-// A note is immutable except for its own fields; the ledger keeps the newest
-// row per id and honours tombstones.
+// 读账本：同 id 保留最新行，deleted 为 true 的行即 tombstone；坏行跳过而不中断读取。
 function readLedger(file) {
   let raw;
   try { raw = fs.readFileSync(file, 'utf8'); }
@@ -63,12 +68,21 @@ function readLedger(file) {
     const text = line.trim();
     if (!text) continue;
     let row;
-    try { row = JSON.parse(text); } catch { continue; } // Damaged rows never break a read.
+    try { row = JSON.parse(text); } catch { continue; } // 坏行不影响整体读取
     if (!row || typeof row !== 'object' || typeof row.id !== 'string' || !row.id) continue;
     if (row.deleted === true) { notes.delete(row.id); continue; }
     notes.set(row.id, row);
   }
   return [...notes.values()];
+}
+
+// 读取现有账本文本，保证追加前每行独立成行
+function ledgerContent(file) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
+  if (raw.length && !raw.endsWith('\n')) return `${raw}\n`;
+  return raw;
 }
 
 function readFolders(file) {
@@ -90,7 +104,12 @@ function openStore(directory, options = {}) {
   const ledgerFile = path.join(directory, NOTES_FILE);
   const foldersFile = path.join(directory, FOLDERS_FILE);
 
-  function notes() { return readLedger(ledgerFile); }
+  // 读侧归一化：指向已删除文件夹的悬空 folder_id 一律视为未归类
+  function notes() {
+    const rows = readLedger(ledgerFile);
+    const known = new Set(folders().map(folder => folder.id));
+    return rows.map(row => (row.folder_id && !known.has(row.folder_id) ? { ...row, folder_id: null } : row));
+  }
   function folders() { return readFolders(foldersFile).folders; }
   function note(id) {
     if (typeof id !== 'string' || !id.trim()) fail('A note ID is required.');
@@ -98,13 +117,16 @@ function openStore(directory, options = {}) {
     if (!found) fail('Note not found.');
     return found;
   }
-  function append(row) {
-    hooks.beforeAppend?.(row);
-    fs.appendFileSync(ledgerFile, `${JSON.stringify(row)}\n`, { mode: 0o600 });
+  // 账本追加：多行合批一次原子写入，格式仍是逐行 JSON
+  function appendRows(rows) {
+    if (!rows.length) return;
+    for (const row of rows) hooks.beforeAppend?.(row);
+    const content = ledgerContent(ledgerFile) + rows.map(row => `${JSON.stringify(row)}\n`).join('');
+    atomicWrite(ledgerFile, content, { beforeRename: hooks.beforeRename });
   }
+  function append(row) { appendRows([row]); }
   function writeFolders(list) {
-    hooks.beforeRename?.(foldersFile);
-    atomicWrite(foldersFile, `${JSON.stringify({ folders: list }, null, 2)}\n`);
+    atomicWrite(foldersFile, `${JSON.stringify({ folders: list }, null, 2)}\n`, { beforeRename: hooks.beforeRename });
   }
   function createNote(input) {
     const title = text(input?.title, 'Title', TITLE_LIMIT).trim();
@@ -160,6 +182,7 @@ function openStore(directory, options = {}) {
   function deleteFolder(id) {
     const list = folders();
     if (!list.some(folder => folder.id === id)) fail('Folder not found.');
+    // 连同子孙文件夹一并移除
     const removed = new Set([id]);
     let grew = true;
     while (grew) {
@@ -168,8 +191,12 @@ function openStore(directory, options = {}) {
     }
     const next = list.filter(folder => !removed.has(folder.id));
     writeFolders(next);
-    // Notes keep their content; only the folder reference is cleared.
-    for (const note of notes()) if (note.folder_id && removed.has(note.folder_id)) append({ ...note, folder_id: null, updated_at: new Date().toISOString() });
+    // 笔记内容保留，只清空文件夹引用；受影响笔记合批一次原子写入
+    const now = new Date().toISOString();
+    const detached = notes()
+      .filter(note => note.folder_id && removed.has(note.folder_id))
+      .map(note => ({ ...note, folder_id: null, updated_at: now }));
+    appendRows(detached);
     return { removed: [...removed] };
   }
   function exportNote(id) {
