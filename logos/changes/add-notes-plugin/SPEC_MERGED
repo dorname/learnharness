@@ -34,14 +34,14 @@
       {
         "target_path": "logos/resources/test/core-S01-test-cases.md",
         "before_sha256": null,
-        "after_sha256": "8b4cce97ba77e51e1541764a572dfff124353034ce429d3b9bc130bdb5d0a520"
+        "after_sha256": "343c54f3672e5398241542e1cc61f820a9ec6710fec347142129b90118fe050f"
       }
     ],
-    "sha256": "sha256:8f7a77a44bce5d9ea7575665f5282d66c053990287ecfa6ac164c2d2b5609b91"
+    "sha256": "sha256:308e09948a57e66999b2ab98fbe0feefd86ade18a8c4c157c715b5a211b2017c"
   },
   "merge_baseline": {
     "schema": "openlogos/merge-baseline@1",
-    "delta_digest": "sha256:8c3981daa36749fce1d7cc664a7325f36f198b9fb5dae6f719c84e8d14d62001",
+    "delta_digest": "sha256:6c64478b7e1e8dc0e55ea4d113c3655ff9b049e348221ea9fc0f5f7b513667e4",
     "prototypes": [],
     "targets": [
       {
@@ -54,13 +54,13 @@
         "path": "logos/resources/prd/2-product-design/1-feature-specs/core-S01-notes.md",
         "mode": "CREATE",
         "before": null,
-        "after_sha256": "0cc37be017887ed14e5115cc2375b0a71cb4340bf7a92969ef858da1b3438a87"
+        "after_sha256": "bc2d1509a8283232d8a56326af5a51e102165a5251e3aba2979af8bb913d1df2"
       },
       {
         "path": "logos/resources/test/core-S01-test-cases.md",
         "mode": "CREATE",
         "before": null,
-        "after_sha256": "8b4cce97ba77e51e1541764a572dfff124353034ce429d3b9bc130bdb5d0a520"
+        "after_sha256": "343c54f3672e5398241542e1cc61f820a9ec6710fec347142129b90118fe050f"
       }
     ]
   },
@@ -108,6 +108,19 @@
       "amended_at": "2026-12-08T18:59:22.130Z",
       "previous_delta_digest": "sha256:eeaa9b3a1b1381d7e2affb0b6c9b18f0d1f9b4467122edcef0b3070506eb9561",
       "delta_digest": "sha256:8c3981daa36749fce1d7cc664a7325f36f198b9fb5dae6f719c84e8d14d62001",
+      "targets_recomposed": [
+        "logos/resources/prd/1-product-requirements/core-01-requirements.md",
+        "logos/resources/prd/2-product-design/1-feature-specs/core-S01-notes.md",
+        "logos/resources/test/core-S01-test-cases.md"
+      ],
+      "targets_added": [],
+      "targets_restored": [],
+      "invalidated_markers": []
+    },
+    {
+      "amended_at": "2026-12-08T19:23:49.709Z",
+      "previous_delta_digest": "sha256:8c3981daa36749fce1d7cc664a7325f36f198b9fb5dae6f719c84e8d14d62001",
+      "delta_digest": "sha256:6c64478b7e1e8dc0e55ea4d113c3655ff9b049e348221ea9fc0f5f7b513667e4",
       "targets_recomposed": [
         "logos/resources/prd/1-product-requirements/core-01-requirements.md",
         "logos/resources/prd/2-product-design/1-feature-specs/core-S01-notes.md",
