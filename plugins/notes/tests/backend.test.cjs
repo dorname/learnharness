@@ -1,0 +1,274 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { reported } = require('./reporter.cjs');
+const { createBackend } = require('../src/backend.cjs');
+
+const emptyCatalog = { slots: {}, models: [] };
+const workingCatalog = {
+  slots: { cheap: { model: { provider: 'test', id: 'cheap-model' } } },
+  models: [{ provider: 'test', id: 'cheap-model', name: 'Cheap', supportedLevels: ['off'] }],
+};
+
+function fixture(options = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-backend-'));
+  const directory = options.directory ?? path.join(root, 'data');
+  const controller = new AbortController();
+  const handlers = new Map(), cleanups = [], toolFactories = [], instructions = [], events = [];
+  const ctx = {
+    manifest: { id: 'notes' },
+    directory: path.join(root, 'code'),
+    dataDirectory: directory,
+    signal: controller.signal,
+    cleanup(fn) { cleanups.push(fn); },
+    handle(name, handler) { handlers.set(name, handler); return () => handlers.delete(name); },
+    registerInstructions(contribution) { instructions.push(contribution); return () => {}; },
+    registerTools(contribution) { toolFactories.push(contribution); return () => {}; },
+    inference: options.inference ?? { catalog: async () => emptyCatalog, complete: async () => { throw new Error('no model'); } },
+    events: { emit(topic, data) { events.push({ topic, data }); } },
+    learning: { directory: root },
+  };
+  const backend = createBackend(ctx, { hooks: options.hooks });
+  return {
+    root, directory, ctx, controller, handlers, cleanups, toolFactories, instructions, events, backend,
+    call(name, input = {}) { const handler = handlers.get(name); assert.ok(handler, `Missing operation: ${name}`); return handler(input); },
+    stop() { for (const fn of cleanups.splice(0)) fn(); },
+    close() { fs.rmSync(root, { recursive: true, force: true }); },
+  };
+}
+const source = () => ({ kind: 'manual' });
+
+reported(test, 'UT-S01-01', '创建笔记写入账本', async () => {
+  const h = fixture();
+  try {
+    const created = await h.call('notes.create', { title: 'Fractions', body: 'A half plus a half is one.', source: source() });
+    assert.ok(created.note.id);
+    assert.equal(created.note.title, 'Fractions');
+    assert.equal(created.note.body, 'A half plus a half is one.');
+    assert.equal(created.note.created_at, created.note.updated_at);
+    assert.equal(created.note.source.kind, 'manual');
+    const raw = fs.readFileSync(path.join(h.directory, 'notes.jsonl'), 'utf8').trim().split('\n');
+    assert.equal(raw.length, 1);
+    const row = JSON.parse(raw[0]);
+    assert.equal(row.id, created.note.id);
+    assert.equal(row.title, 'Fractions');
+    assert.equal(row.created_at, row.updated_at);
+    assert.equal(row.source.kind, 'manual');
+  } finally { h.close(); }
+});
+
+reported(test, 'UT-S01-02', '账本读时合并与坏行容错', async () => {
+  const h = fixture();
+  try {
+    fs.mkdirSync(h.directory, { recursive: true });
+    const older = { id: 'n1', title: 'Old', body: 'old body', created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z', folder_id: null, tags: [], source: { kind: 'manual' } };
+    const newer = { ...older, title: 'New', body: 'new body', updated_at: '2026-02-02T00:00:00.000Z' };
+    fs.writeFileSync(path.join(h.directory, 'notes.jsonl'), [JSON.stringify(older), '{not json', JSON.stringify(newer), ''].join('\n'));
+    const listed = await h.call('notes.list');
+    assert.equal(listed.notes.length, 1);
+    assert.equal(listed.notes[0].title, 'New');
+    assert.equal(listed.notes[0].body, 'new body');
+  } finally { h.close(); }
+});
+
+reported(test, 'UT-S01-03', '原子写无半写状态', async () => {
+  const h = fixture({ hooks: { beforeAppend() { throw new Error('simulated crash before the write'); } } });
+  try {
+    await h.call('notes.create', { title: 'First', body: 'body', source: source() }).catch(() => {});
+    // The failing write leaves the ledger untouched and no temporary file behind.
+    const files = fs.readdirSync(h.directory);
+    assert.equal(files.filter(file => file.endsWith('.tmp')).length, 0);
+    assert.equal(fs.existsSync(path.join(h.directory, 'notes.jsonl')), false);
+    // A retry without the fault succeeds.
+    const retry = fixture({ directory: h.directory });
+    try {
+      const created = await retry.call('notes.create', { title: 'First', body: 'body', source: source() });
+      assert.equal(created.note.title, 'First');
+      const listed = await retry.call('notes.list');
+      assert.equal(listed.notes.length, 1);
+    } finally { retry.close(); }
+  } finally { h.close(); }
+});
+
+reported(test, 'UT-S01-04', '删除走 tombstone', async () => {
+  const h = fixture();
+  try {
+    const created = await h.call('notes.create', { title: 'Doomed', body: 'body', source: source() });
+    const deleted = await h.call('notes.delete', { id: created.note.id });
+    assert.equal(deleted.deleted, true);
+    const rows = fs.readFileSync(path.join(h.directory, 'notes.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(rows.at(-1), { id: created.note.id, deleted: true });
+    const listed = await h.call('notes.list');
+    assert.equal(listed.notes.length, 0);
+    const again = await h.call('notes.delete', { id: created.note.id });
+    assert.equal(again.deleted, true);
+    const after = fs.readFileSync(path.join(h.directory, 'notes.jsonl'), 'utf8').trim().split('\n');
+    assert.equal(after.length, rows.length);
+  } finally { h.close(); }
+});
+
+reported(test, 'UT-S01-05', '文件夹创建与笔记归入', async () => {
+  const h = fixture();
+  try {
+    const folder = await h.call('notes.folder.create', { name: 'Algebra' });
+    assert.ok(folder.folder.id);
+    const folders = JSON.parse(fs.readFileSync(path.join(h.directory, 'folders.json'), 'utf8'));
+    assert.equal(folders.folders.length, 1);
+    assert.equal(folders.folders[0].name, 'Algebra');
+    const created = await h.call('notes.create', { title: 'Rule', body: 'body', source: source() });
+    const updated = await h.call('notes.update', { id: created.note.id, folderId: folder.folder.id });
+    assert.equal(updated.note.folder_id, folder.folder.id);
+    const filtered = await h.call('notes.list', { folderId: folder.folder.id });
+    assert.equal(filtered.notes.length, 1);
+    assert.equal(filtered.notes[0].id, created.note.id);
+    const other = await h.call('notes.list', { folderId: 'missing' });
+    assert.equal(other.notes.length, 0);
+  } finally { h.close(); }
+});
+
+reported(test, 'UT-S01-06', 'save_note 工具参数校验', async () => {
+  const h = fixture();
+  try {
+    assert.equal(h.toolFactories.length, 1);
+    const tools = h.toolFactories[0].create({ chatId: 'chat-42', agent: 'teacher' });
+    assert.equal(tools.length, 1);
+    const tool = tools[0];
+    assert.equal(tool.name, 'save_note');
+    const blank = await tool.execute('call-1', { title: '  ', body: 'body' });
+    assert.equal(blank.isError, true);
+    assert.ok(blank.details.problems.some(problem => problem.includes('title')));
+    const oversized = await tool.execute('call-2', { title: 'Title', body: 'x'.repeat(50001) });
+    assert.equal(oversized.isError, true);
+    assert.ok(oversized.details.problems.some(problem => problem.includes('body')));
+    const listed = await h.call('notes.list');
+    assert.equal(listed.notes.length, 0);
+    const saved = await tool.execute('call-3', { title: 'Derived step', body: 'The proof uses induction.', sessionId: 'model-claimed' });
+    assert.notEqual(saved.isError, true);
+    assert.match(saved.content[0].text, /Saved note/);
+    const notes = await h.call('notes.list');
+    assert.equal(notes.notes.length, 1);
+    assert.equal(notes.notes[0].source.kind, 'agent');
+    assert.equal(notes.notes[0].source.session_id, 'chat-42');
+  } finally { h.close(); }
+});
+
+reported(test, 'UT-S01-07', 'AI 整理模型不可用', async () => {
+  const h = fixture({ inference: { catalog: async () => emptyCatalog, complete: async () => { throw new Error('must not be called'); } } });
+  try {
+    const created = await h.call('notes.create', { title: 'Draft', body: 'Original body.', source: source() });
+    await assert.rejects(() => h.call('notes.refine', { id: created.note.id }), /No model is configured/);
+    const listed = await h.call('notes.list');
+    assert.equal(listed.notes[0].body, 'Original body.');
+    assert.equal(listed.notes[0].updated_at, created.note.updated_at);
+  } finally { h.close(); }
+});
+
+reported(test, 'UT-S01-08', 'AI 整理确认后应用', async () => {
+  let request = null;
+  const h = fixture({
+    inference: {
+      catalog: async () => workingCatalog,
+      async complete(input) {
+        request = input;
+        return { role: 'assistant', content: [{ type: 'text', text: '# Refined\n\nClear body.' }], stopReason: 'stop', usage: { input: 1, output: 1, totalTokens: 2 } };
+      },
+    },
+  });
+  try {
+    const created = await h.call('notes.create', { title: 'Draft', body: 'Original body.', source: source() });
+    const preview = await h.call('notes.refine', { id: created.note.id });
+    assert.equal(preview.original, 'Original body.');
+    assert.match(preview.refined, /Clear body\./);
+    assert.equal(request.purpose, 'user');
+    assert.equal(request.model.provider, 'test');
+    // The preview never writes anything.
+    const untouched = await h.call('notes.list');
+    assert.equal(untouched.notes[0].body, 'Original body.');
+    assert.equal(untouched.notes[0].updated_at, created.note.updated_at);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const applied = await h.call('notes.update', { id: created.note.id, body: preview.refined });
+    assert.equal(applied.note.body, preview.refined);
+    assert.notEqual(applied.note.updated_at, created.note.updated_at);
+  } finally { h.close(); }
+});
+
+reported(test, 'UT-S01-09', '溯源字段生成', async () => {
+  const h = fixture();
+  try {
+    const created = await h.call('notes.create', {
+      title: 'Captured', body: 'Session excerpt.',
+      source: { kind: 'session', session_id: 's-1', message_id: 'm-7', session_title: 'Fractions', captured_text: 'Session excerpt.' },
+    });
+    assert.deepEqual(created.note.source, {
+      kind: 'session', session_id: 's-1', message_id: 'm-7', session_title: 'Fractions', captured_text: 'Session excerpt.',
+    });
+  } finally { h.close(); }
+});
+
+reported(test, 'UT-S01-10', '导出 md 格式', async () => {
+  const h = fixture();
+  try {
+    const created = await h.call('notes.create', {
+      title: 'Exported', body: '# Heading\n\nBody line.',
+      source: { kind: 'session', session_id: 's-1', message_id: 'm-7', session_title: 'Fractions', captured_text: 'x' },
+    });
+    const exported = await h.call('notes.export', { id: created.note.id });
+    assert.equal(exported.fileName, 'Exported.md');
+    const lines = exported.markdown.split('\n');
+    assert.equal(lines[0], '---');
+    assert.ok(lines.some(line => line.includes('exported_at')));
+    assert.ok(lines.some(line => line.includes('"session_id":"s-1"')));
+    assert.ok(exported.markdown.includes('# Heading\n\nBody line.'));
+    assert.ok(fs.existsSync(path.join(h.directory, 'exports', 'Exported.md')));
+  } finally { h.close(); }
+});
+
+reported(test, 'UT-S01-11', '中止协作检查', async () => {
+  const h = fixture();
+  try {
+    h.controller.abort();
+    await assert.rejects(() => h.call('notes.create', { title: 'Late', body: 'body', source: source() }), error => error?.name === 'AbortError');
+    assert.equal(fs.existsSync(path.join(h.directory, 'notes.jsonl')), false);
+    const listed = await h.call('notes.list').catch(error => error);
+    assert.ok(listed instanceof Error);
+  } finally { h.close(); }
+});
+
+reported(test, 'ST-S01-02', 'agent 代记端到端', async () => {
+  const h = fixture();
+  try {
+    const tools = h.toolFactories[0].create({ chatId: 'chat-teach-9', agent: 'teacher' });
+    const result = await tools[0].execute('call-9', { title: 'Derivation', body: 'Induction on n.', captured_text: 'the induction step' });
+    assert.notEqual(result.isError, true);
+    assert.match(result.content[0].text, /Saved note "Derivation"/);
+    assert.ok(result.details.id);
+    assert.ok(h.instructions[0].text.includes('save_note'));
+    const listed = await h.call('notes.list');
+    assert.equal(listed.notes.length, 1);
+    assert.equal(listed.notes[0].source.kind, 'agent');
+    assert.equal(listed.notes[0].source.session_id, 'chat-teach-9');
+    assert.equal(listed.notes[0].source.captured_text, 'the induction step');
+  } finally { h.close(); }
+});
+
+reported(test, 'ST-S01-04', '重启恢复', async () => {
+  const h = fixture();
+  try {
+    const parent = await h.call('notes.folder.create', { name: 'Parent' });
+    await h.call('notes.folder.create', { name: 'Child', parentId: parent.folder.id });
+    for (const title of ['One', 'Two', 'Three']) await h.call('notes.create', { title, body: `${title} body`, source: source() });
+    h.stop();
+    const recovered = fixture({ directory: h.directory });
+    try {
+      const listed = await recovered.call('notes.list');
+      assert.equal(listed.notes.length, 3);
+      assert.deepEqual([...listed.notes].map(note => note.title).sort(), ['One', 'Three', 'Two']);
+      assert.equal(listed.folders.length, 2);
+      const child = listed.folders.find(folder => folder.name === 'Child');
+      assert.equal(child.parent_id, parent.folder.id);
+    } finally { recovered.close(); }
+  } finally { h.close(); }
+});

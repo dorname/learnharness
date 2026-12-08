@@ -1,0 +1,12 @@
+{
+  "name": "@learnharness/notes",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Capture notes from a session, organize them in folders, and refine one with your configured model.",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/clean-results.mjs && node --test tests/*.test.cjs"
+  }
+}

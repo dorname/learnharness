@@ -1,0 +1,11 @@
+{
+  "apiVersion": 1,
+  "id": "notes",
+  "name": "Notes",
+  "version": "0.1.0",
+  "minAppVersion": "0.8.0",
+  "description": "Capture notes from a session, organize them in folders, and refine one with your configured model.",
+  "main": "main.js",
+  "backend": "backend.cjs",
+  "styles": "styles.css"
+}
