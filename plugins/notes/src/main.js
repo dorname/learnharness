@@ -273,6 +273,16 @@ export function activate(ctx, options = {}) {
   function dirtyState() {
     return dirtyFor(selectedNoteId);
   }
+  // 保存收尾：草稿相对账本仍有改动则保持「未保存」并继续安排自动保存，
+  // 否则置为「已保存」；两种情况都清除内联错误提示。
+  function settleSaveState(noteId) {
+    if (dirtyFor(noteId)) {
+      saveState = 'unsaved'; renderSaveState(); scheduleAutosave();
+    } else {
+      saveState = 'saved'; renderSaveState();
+    }
+    clearEditorError();
+  }
   // 落库当前草稿：失败时保留草稿与未保存状态，并把原因交给内联错误提示。
   async function doPersist(noteId, persistOptions = {}) {
     const note = snapshot.notes.find(item => item.id === noteId);
@@ -280,7 +290,12 @@ export function activate(ctx, options = {}) {
     const body = bodyOf(note);
     const title = resolveTitle(note);
     const unchanged = body === String(note.body ?? '') && title === String(note.title ?? '').trim();
-    if (!persistOptions.force && unchanged) return true;
+    // 草稿与账本一致：不写账本。没有改动就不该产生冗余账本行、
+    // 也不该把 updated_at 前移（那会让笔记在按更新时间倒序的列表里跳到顶部）。
+    if (unchanged) {
+      if (!persistOptions.silent) settleSaveState(noteId);
+      return true;
+    }
     if (!persistOptions.silent) { saveState = 'saving'; renderSaveState(); }
     try {
       const updated = await ctx.call('notes.update', { id: noteId, title, body });
@@ -290,12 +305,8 @@ export function activate(ctx, options = {}) {
         titleValue = title;
         if (editorTitleInput) editorTitleInput.value = title;
       }
-      if (!persistOptions.silent) {
-        // 保存期间又有新输入 → 保持未保存并继续安排自动保存，不得误显「Saved」。
-        if (dirtyFor(noteId)) { saveState = 'unsaved'; renderSaveState(); scheduleAutosave(); }
-        else { saveState = 'saved'; renderSaveState(); }
-      }
-      clearEditorError();
+      // 保存期间又有新输入 → 保持未保存并继续安排自动保存，不得误显「Saved」。
+      if (!persistOptions.silent) settleSaveState(noteId);
       return true;
     } catch (cause) {
       if (!persistOptions.silent) { saveState = 'unsaved'; renderSaveState(); showEditorError(message(cause)); }
@@ -317,14 +328,17 @@ export function activate(ctx, options = {}) {
   // flush：切换笔记、切换模式、触发整理或导出、卸载视图前把未保存改动写回账本。
   // 写入期间的新输入不得丢失：写完若草稿仍与账本不一致就继续补存，
   // 轮数上限杜绝因前后端归一差异导致的死循环。
-  async function flushDraft(flushOptions = {}) {
+  async function flushDraft() {
     if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
     if (!selectedNoteId) return true;
     const target = selectedNoteId;
     for (let round = 0; round < FLUSH_ROUNDS; round++) {
-      const needWrite = round === 0 ? (flushOptions.force || dirtyFor(target)) : dirtyFor(target);
+      // 首轮还要看「本笔记的写入是否尚未落定」：写入进行中时账本快照是旧的，
+      // 单看草稿与旧快照的差异会漏判。是否真的要写由 doPersist 的短路判断，
+      // 因此首轮多进来一次也不会产生冗余写入。
+      const needWrite = round === 0 ? (dirtyFor(target) || writeInFlight?.noteId === target) : dirtyFor(target);
       if (!needWrite) return true;
-      const ok = await persistDraft(target, flushOptions);
+      const ok = await persistDraft(target);
       if (!ok) return false;
       // 已经切走：当前笔记的草稿已落库，不再补存。
       if (target !== selectedNoteId) return true;
@@ -333,6 +347,14 @@ export function activate(ctx, options = {}) {
     // 轮数用尽仍不一致：如实报错并阻止切换，草稿留在编辑区不丢。
     showEditorError('The draft could not be saved completely. Please retry saving.');
     return false;
+  }
+  // 手动保存的统一入口：Ctrl/Cmd+S 与「Save」按钮走同一条路径，
+  // 与自动保存同口径——没有改动就不写账本，只把标签置为「已保存」作为操作反馈。
+  async function saveNow() {
+    const ok = await flushDraft();
+    if (!ok) return false;
+    if (saveState === 'idle') { saveState = 'saved'; renderSaveState(); }
+    return true;
   }
   // 空笔记清理：正文为空且标题仍是默认占位时，离开即自动删除（失败不阻塞切换）。
   async function cleanupEmptyNote(noteId) {
@@ -373,8 +395,19 @@ export function activate(ctx, options = {}) {
       void persistDraft(target, {});
     }, autosaveDelayMs);
   }
-  // 标记为未保存并安排自动保存。
+  // 标记未保存：如实反映「草稿与账本是否一致」。
+  // 改了又改回原样时草稿已与账本一致，标签必须立刻回到「已保存」，
+  // 不能停在「Unsaved」诱使学习者反复手动保存。
   function markUnsaved() {
+    // 本笔记的写入还没落定时不做判断：账本快照是旧的，说不准草稿是否已同步。
+    const writing = writeInFlight?.noteId === selectedNoteId;
+    if (!writing && !dirtyState()) {
+      if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
+      // 尚未做过任何保存动作时保持 idle（标签为空），其余情况如实显示「已保存」。
+      if (saveState !== 'idle') { saveState = 'saved'; renderSaveState(); }
+      clearEditorError();
+      return;
+    }
     saveState = 'unsaved';
     renderSaveState();
     scheduleAutosave();
@@ -849,7 +882,7 @@ export function activate(ctx, options = {}) {
       editorRoot.addEventListener('keydown', event => {
         if (!(event.ctrlKey || event.metaKey) || (event.key !== 's' && event.key !== 'S')) return;
         event.preventDefault();
-        void flushDraft({ force: true });
+        void saveNow();
       }, { signal: editorSignal });
       editorRoot.append(bar, renderMeta(state, note, editorSignal));
       const pane = el('div', 'nt-pane');
@@ -862,7 +895,7 @@ export function activate(ctx, options = {}) {
         editing = !editing;
         render();
       }, editorSignal));
-      editorWidgets.push(button(actions, 'Save', () => flushDraft({ force: true }), editorSignal, { variant: 'default' }));
+      editorWidgets.push(button(actions, 'Save', () => saveNow(), editorSignal, { variant: 'default' }));
       refineButton = button(actions, 'Refine with AI', async () => {
         // 整理前 flush：落库失败则不发起整理请求，避免拿旧正文去整理。
         const ok = await flushDraft();

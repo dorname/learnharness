@@ -96,8 +96,13 @@ title at 200 characters.
 **New note** creates the note immediately and focuses the editor — no form
 dialog. Typing marks the note unsaved; a pause of about two seconds
 autosaves it, and `Ctrl/Cmd+S` saves at once from the title input, the editor
-or the preview. Leaving the current note — clicking another row, **New note**,
-a folder in the tree, **All notes**, or saving a capture — flushes the draft
+or the preview. Manual save and autosave share the same semantics: both
+persist only what actually changed. Saving without any change writes nothing
+to the ledger and leaves `updated_at` untouched, and a draft that is changed
+and then changed back shows **Saved** again right away — the save state always
+tells the truth about the ledger. Leaving the current note — clicking another
+row, **New note**, a folder in the tree, **All notes**, or saving a capture —
+flushes the draft
 first: if the write fails the switch is blocked, the draft stays in the editor
 and an inline error explains why. A note that is still empty (no body and the
 default `Untitled` title) is deleted when you leave it. The default title is

@@ -34,6 +34,8 @@ type NoteRow = {
 	title: string;
 	body: string;
 	folder_id: string | null;
+	// 账本里的最后写入时间：用来识别「无改动却写了冗余账本行」。
+	updated_at: string;
 	source: { kind: string; session_id?: string; message_id?: string; session_title?: string; captured_text?: string };
 };
 type FolderRow = { id: string; name: string; parent_id: string | null };
@@ -601,6 +603,84 @@ reported(it, "ST-S01-07", "真实宿主界面：撰写与保存", async () => {
 			assert.deepEqual(h7.runtimeErrors, [], "The host reported plugin UI errors.");
 		} finally {
 			await h7.dispose();
+		}
+
+		// 15) 保存口径如实显示 + 无改动不冗余落库：
+		// 改了又改回原样必须立刻回到「Saved」，没有改动时手动保存不得写账本。
+		// 自动保存时长拉到 60000ms，确保观察到的状态变化不靠防抖兜底。
+		const h8 = await setup({ autosaveDelayMs: 60000 });
+		try {
+			const c8 = h8.container;
+			const saveState8 = () => c8.querySelector(".nt-save-state")?.textContent ?? "";
+			const alertText8 = () => c8.querySelector(".nt-editor-error[role='alert']")?.textContent?.trim() ?? "";
+			const newBtn8 = findButton(c8, "New note");
+			assert.ok(newBtn8, "The New note button is missing.");
+			await act(async () => { newBtn8!.click(); await flush(); });
+			const area8 = c8.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
+			assert.ok(area8, "The immediate new note must open the editor.");
+			area8!.value = "revert body";
+			area8!.dispatchEvent(new h8.dom.window.Event("input", { bubbles: true }));
+			await act(async () => { findButton(c8, "Save")!.click(); await flush(); });
+			const calls8 = h8.updateCalls();
+			const notes8 = await h8.readNotes();
+			assert.equal(notes8.length, 1, "The note must be persisted before the save-state checks.");
+			assert.equal(notes8[0]!.title, "revert body", "The default title must be completed from the body.");
+
+			// 15a) 正文改了又改回原样：标签必须如实回到「Saved」，且不得产生冗余写入。
+			area8!.value = "revert body changed";
+			area8!.dispatchEvent(new h8.dom.window.Event("input", { bubbles: true }));
+			assert.equal(saveState8(), "Unsaved", "A changed body must mark the note as unsaved.");
+			area8!.value = "revert body";
+			area8!.dispatchEvent(new h8.dom.window.Event("input", { bubbles: true }));
+			assert.equal(saveState8(), "Saved", "Reverting the body must bring the save state back to saved.");
+			assert.equal(alertText8(), "", "Reverting the body must not leave an error message.");
+			assert.equal(h8.updateCalls(), calls8, "Reverting the body must not write to the ledger.");
+
+			// 15b) 标题框改了又改回原样：同样如实回到「Saved」。
+			const title8 = c8.querySelector<HTMLInputElement>(".nt-title");
+			assert.ok(title8, "The editor title input is missing.");
+			const originalTitle8 = title8!.value;
+			title8!.value = "Changed title";
+			title8!.dispatchEvent(new h8.dom.window.Event("input", { bubbles: true }));
+			assert.equal(saveState8(), "Unsaved", "A changed title must mark the note as unsaved.");
+			title8!.value = originalTitle8;
+			title8!.dispatchEvent(new h8.dom.window.Event("input", { bubbles: true }));
+			assert.equal(saveState8(), "Saved", "Reverting the title must bring the save state back to saved.");
+			assert.equal(alertText8(), "", "Reverting the title must not leave an error message.");
+			assert.equal(h8.updateCalls(), calls8, "Reverting the title must not write to the ledger.");
+
+			// 15c) 无改动时按 Ctrl+S：必须被拦截，但不得写冗余账本行、不得前移 updated_at。
+			// 先另建并保存一条笔记，再点回第一条：此时保存状态标签为空（这条笔记还没做过保存动作）。
+			await act(async () => { newBtn8!.click(); await flush(); });
+			const secondArea8 = c8.querySelector<HTMLTextAreaElement>(".nt-editor-textarea")!;
+			secondArea8.value = "second body";
+			secondArea8.dispatchEvent(new h8.dom.window.Event("input", { bubbles: true }));
+			await act(async () => { findButton(c8, "Save")!.click(); await flush(); });
+			const firstRow8 = [...c8.querySelectorAll<HTMLElement>(".nt-item-title")].find(node => node.textContent?.trim() === "revert body");
+			assert.ok(firstRow8, "The note row is missing.");
+			await act(async () => { firstRow8!.click(); await flush(); });
+			assert.equal(saveState8(), "", "A freshly selected note must start without a save state label.");
+			const beforeShortcut8 = h8.updateCalls();
+			const beforeNote8 = (await h8.readNotes()).find(note => note.title === "revert body")!;
+			const shortcut8 = keyEvent(h8.dom.window, { key: "s", ctrlKey: true });
+			c8.querySelector<HTMLTextAreaElement>(".nt-editor-textarea")!.dispatchEvent(shortcut8);
+			assert.equal(shortcut8.defaultPrevented, true, "Ctrl+S must be intercepted by the plugin.");
+			await act(async () => { await flush(); });
+			assert.equal(h8.updateCalls(), beforeShortcut8, "Ctrl+S without changes must not write to the ledger.");
+			const afterNote8 = (await h8.readNotes()).find(note => note.title === "revert body")!;
+			assert.equal(afterNote8.updated_at, beforeNote8.updated_at, "Ctrl+S without changes must not move the updated time.");
+			assert.equal(saveState8(), "Saved", "Ctrl+S without changes must end in the saved state.");
+
+			// 15d) 无改动时点「Save」：同样不写账本、不前移 updated_at。
+			const beforeButton8 = h8.updateCalls();
+			await act(async () => { findButton(c8, "Save")!.click(); await flush(); });
+			assert.equal(h8.updateCalls(), beforeButton8, "The Save button without changes must not write to the ledger.");
+			const afterButton8 = (await h8.readNotes()).find(note => note.title === "revert body")!;
+			assert.equal(afterButton8.updated_at, beforeNote8.updated_at, "The Save button without changes must not move the updated time.");
+			assert.equal(saveState8(), "Saved", "The Save button without changes must end in the saved state.");
+			assert.deepEqual(h8.runtimeErrors, [], "The host reported plugin UI errors.");
+		} finally {
+			await h8.dispose();
 		}
 
 		// 8) 全程零宿主校验异常：图标按钮、徽标与树都通过宿主强校验。
