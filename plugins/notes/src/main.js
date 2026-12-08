@@ -28,6 +28,10 @@ const SOURCE_FILTERS = [
 ];
 // 保存状态标签的取值：idle 表示当前没有待保存的改动。
 const SAVE_LABEL = { idle: '', unsaved: 'Unsaved', saving: 'Saving…', saved: 'Saved' };
+// flush 补存轮数上限：写入期间的新输入必须补存，但轮数封顶以杜绝死循环。
+const FLUSH_ROUNDS = 4;
+// 溯源栏里捕获引文的展示上限：超出部分截断，全文放在 title 属性里。
+const CAPTURED_PREVIEW = 160;
 
 function lifetime(...parents) {
   const controller = new AbortController();
@@ -63,10 +67,20 @@ function selectionText() {
   }
 }
 
-// 正文首个非空行：去掉前导 # 与空白后作为标题候选，长度不超过标题上限。
+// 正文首个非空行：只去除行首的 Markdown 标题标记（#~###### 且其后是空白或行尾），
+// '# Title' → 'Title'，'#123' 保持原样；长度不超过标题上限。
 function firstLineTitle(body) {
   const line = String(body ?? '').split('\n').map(item => item.trim()).find(item => item.length) ?? '';
-  return line.replace(/^#+\s*/, '').trim().slice(0, TITLE_LIMIT);
+  return line.replace(/^#{1,6}(?=\s|$)/, '').trim().slice(0, TITLE_LIMIT);
+}
+
+// 列表摘要：正文首个非空行；该行与标题相同时取下一个非空行，避免重复。
+// 正文只有与标题相同的一行时没有摘要（宁可空着也不重复标题）。
+function summaryOf(note) {
+  const lines = String(note.body ?? '').split('\n').map(line => line.trim()).filter(Boolean);
+  const title = String(note.title ?? '').trim();
+  const index = lines.findIndex(line => line !== title);
+  return index === -1 ? '' : lines[index];
 }
 
 // 浏览器下载：优先 Blob + <a download>；环境不支持 createObjectURL 时安全降级。
@@ -100,8 +114,6 @@ export function activate(ctx, options = {}) {
   let selectedFolderId = null, selectedNoteId = null;
   // 搜索关键词与来源筛选属于插件级状态：视图重挂载后仍然保留。
   let searchText = '', sourceFilter = 'all';
-  // 当前笔记库视图的挂载作用域信号：视图未挂载时退回激活级信号。
-  let viewScopeSignal = null;
   const expanded = new Set();
   // 编辑态：正文草稿、标题草稿与保存状态都是「当前选中笔记」的属性，跨视图重挂载保留。
   let editing = false;
@@ -113,12 +125,18 @@ export function activate(ctx, options = {}) {
   let focusTarget = null;
   // 当前编辑区的标题输入框：自动补全落库后要把它同步成补全结果。
   let editorTitleInput = null;
+  // 离开/切换流程进行中：进行中的重复触发一律忽略。
+  let switching = false;
+  // 同一笔记的落库串行化：进行中的 promise 会被下一次写入等待，杜绝并发乱序覆盖。
+  let writeInFlight = null;
   // 视图级渲染入口：mountLibrary 挂载时接管，未挂载时为空实现。
   let render = () => {};
   let renderSaveState = () => {};
   let showEditorError = () => {};
   // 视图级草稿同步：AI 整理落库后把新正文写回编辑区输入框。
   let syncEditorDraft = () => {};
+  // 视图级错误清理：保存成功后收起编辑区顶部的内联错误提示。
+  let clearEditorError = () => {};
   const publish = value => { snapshot = value; for (const observer of observers) observer(value); };
   const refresh = async () => {
     if (ctx.signal.aborted) return;
@@ -225,50 +243,117 @@ export function activate(ctx, options = {}) {
   // 当前笔记的可见正文：有草稿时用草稿，否则用账本正文。
   const bodyOf = note => draftFor === note.id ? draft : String(note.body ?? '');
 
-  // 标题补全：落库标题仍是默认占位且用户没主动改写标题框时，取正文首个非空行。
+  // 标题解析（唯一入口）：标题框去首尾空白后非空则用它；
+  // 为空（用户清空或未改写）时，账本标题非占位就保留账本标题，
+  // 否则取正文首个非空行补全；仍为空则用 Untitled（绝不落库空白标题）。
   function resolveTitle(note) {
-    if (titleTouched) return titleValue;
-    if (String(note.title ?? '') !== UNTITLED) return titleValue;
+    const typed = String(titleValue ?? '').trim();
+    if (typed) return typed;
+    const ledger = String(note.title ?? '').trim();
+    if (ledger && ledger !== UNTITLED) return ledger;
     const derived = firstLineTitle(bodyOf(note));
-    return derived || titleValue;
+    return derived || UNTITLED;
+  }
+  // 某条笔记相对账本是否有未落库的改动（标题按归一后的解析值比较）。
+  function dirtyFor(noteId) {
+    const note = snapshot.notes.find(item => item.id === noteId);
+    if (!note) return false;
+    const title = resolveTitle(note);
+    return bodyOf(note) !== String(note.body ?? '') || title !== String(note.title ?? '').trim();
   }
   // 当前选中笔记是否存在未落库的改动。
   function dirtyState() {
-    const note = selectedNote(snapshot);
-    if (!note) return false;
-    return bodyOf(note) !== String(note.body ?? '') || titleValue !== String(note.title ?? '');
+    return dirtyFor(selectedNoteId);
   }
   // 落库当前草稿：失败时保留草稿与未保存状态，并把原因交给内联错误提示。
-  async function persistDraft(noteId, persistOptions = {}) {
+  async function doPersist(noteId, persistOptions = {}) {
     const note = snapshot.notes.find(item => item.id === noteId);
     if (!note) return false;
     const body = bodyOf(note);
     const title = resolveTitle(note);
-    const unchanged = body === String(note.body ?? '') && title === String(note.title ?? '');
+    const unchanged = body === String(note.body ?? '') && title === String(note.title ?? '').trim();
     if (!persistOptions.force && unchanged) return true;
     if (!persistOptions.silent) { saveState = 'saving'; renderSaveState(); }
     try {
       const updated = await ctx.call('notes.update', { id: noteId, title, body });
       publish({ notes: updated.notes, folders: updated.folders });
-      // 自动补全出的标题回写到标题框与草稿状态：
-      // 否则下一次保存会把标题退回占位，笔记标题在列表里来回跳变。
-      if (!titleTouched && titleFor === noteId && titleValue !== title) {
+      // 落库标题回填标题框：用户正在输入时不覆盖他正在写的内容。
+      if (!titleTouched && titleFor === noteId && titleValue.trim() !== title) {
         titleValue = title;
         if (editorTitleInput) editorTitleInput.value = title;
       }
-      if (!persistOptions.silent) { saveState = 'saved'; renderSaveState(); }
+      if (!persistOptions.silent) {
+        // 保存期间又有新输入 → 保持未保存并继续安排自动保存，不得误显「Saved」。
+        if (dirtyFor(noteId)) { saveState = 'unsaved'; renderSaveState(); scheduleAutosave(); }
+        else { saveState = 'saved'; renderSaveState(); }
+      }
+      clearEditorError();
       return true;
     } catch (cause) {
       if (!persistOptions.silent) { saveState = 'unsaved'; renderSaveState(); showEditorError(message(cause)); }
       return false;
     }
   }
+  // 同一笔记的写入串行化：进行中的 promise 会被下一次写入等待，避免乱序覆盖。
+  function persistDraft(noteId, persistOptions = {}) {
+    const previous = writeInFlight;
+    const promise = (async () => {
+      // 前一次写入失败不阻塞本次：失败原因已由内联提示如实展示。
+      if (previous) { try { await previous.promise; } catch { /* 忽略前一次失败 */ } }
+      return doPersist(noteId, persistOptions);
+    })();
+    writeInFlight = { noteId, promise };
+    promise.finally(() => { if (writeInFlight?.promise === promise) writeInFlight = null; });
+    return promise;
+  }
   // flush：切换笔记、切换模式、触发整理或导出、卸载视图前把未保存改动写回账本。
+  // 写入期间的新输入不得丢失：写完若草稿仍与账本不一致就继续补存，
+  // 轮数上限杜绝因前后端归一差异导致的死循环。
   async function flushDraft(flushOptions = {}) {
     if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
     if (!selectedNoteId) return true;
-    if (!flushOptions.force && !dirtyState()) return true;
-    return persistDraft(selectedNoteId, flushOptions);
+    const target = selectedNoteId;
+    for (let round = 0; round < FLUSH_ROUNDS; round++) {
+      const needWrite = round === 0 ? (flushOptions.force || dirtyFor(target)) : dirtyFor(target);
+      if (!needWrite) return true;
+      const ok = await persistDraft(target, flushOptions);
+      if (!ok) return false;
+      // 已经切走：当前笔记的草稿已落库，不再补存。
+      if (target !== selectedNoteId) return true;
+      if (!dirtyFor(target)) return true;
+    }
+    // 轮数用尽仍不一致：如实报错并阻止切换，草稿留在编辑区不丢。
+    showEditorError('The draft could not be saved completely. Please retry saving.');
+    return false;
+  }
+  // 空笔记清理：正文为空且标题仍是默认占位时，离开即自动删除（失败不阻塞切换）。
+  async function cleanupEmptyNote(noteId) {
+    const note = snapshot.notes.find(item => item.id === noteId);
+    if (!note) return;
+    const bodyEmpty = String(note.body ?? '').trim() === '';
+    const titleUntouched = !titleTouched && String(note.title ?? '') === UNTITLED;
+    if (!bodyEmpty || !titleUntouched) return;
+    try {
+      const updated = await ctx.call('notes.delete', { id: noteId });
+      if (!ctx.signal.aborted) publish({ notes: updated.notes, folders: updated.folders });
+    } catch {
+      // 清理失败不阻塞切换：笔记只是留在库里，不丢内容。
+    }
+  }
+  // 离开当前笔记的统一入口：任何改变「当前选中笔记」的操作都先走这里。
+  // flush 失败时返回 false，调用方必须阻止本次切换并保留草稿与内联错误提示。
+  async function leaveCurrentNote() {
+    if (switching) return false;
+    switching = true;
+    try {
+      const target = selectedNoteId;
+      const flushed = await flushDraft();
+      if (!flushed) return false;
+      if (target) await cleanupEmptyNote(target);
+      return true;
+    } finally {
+      switching = false;
+    }
   }
   // 自动保存：输入停顿到间隔后落库；切换笔记后旧定时器不再生效。
   function scheduleAutosave() {
@@ -299,7 +384,12 @@ export function activate(ctx, options = {}) {
             label: folder.name,
             size: 'sm',
             variant: selectedFolderId === folder.id ? 'default' : 'ghost',
-            onClick: () => { selectedFolderId = folder.id; selectedNoteId = null; render(); },
+            // 切换文件夹前先离开当前笔记：草稿落库失败则阻止切换。
+            onClick: async () => {
+              const left = await leaveCurrentNote();
+              if (!left) return;
+              selectedFolderId = folder.id; selectedNoteId = null; render();
+            },
           }, { signal });
           const menuButton = ctx.ui.mountButton(container, {
             label: `Folder actions for ${folder.name}`,
@@ -340,6 +430,8 @@ export function activate(ctx, options = {}) {
       button(actions, 'Create', run(async () => {
         const created = await ctx.call('notes.folder.create', { name: name.value, parentId: select.value || null });
         if (ds.aborted) return;
+        // 新建子文件夹后自动展开父级，新文件夹即时可见。
+        if (created.folder?.parent_id) expanded.add(created.folder.parent_id);
         publish({ notes: created.notes, folders: created.folders });
         close();
       }), ds, { variant: 'default' });
@@ -376,7 +468,8 @@ export function activate(ctx, options = {}) {
       selectedNoteId = created.note.id;
       editing = true;
       draft = ''; draftFor = created.note.id;
-      titleValue = UNTITLED; titleFor = created.note.id; titleTouched = false;
+      // 新笔记的标题框留空（占位提示 Untitled）：未改写时按默认标题规则自动补全。
+      titleValue = ''; titleFor = created.note.id; titleTouched = false;
       saveState = 'idle';
       focusTarget = created.note.id;
       publish({ notes: created.notes, folders: created.folders });
@@ -399,10 +492,13 @@ export function activate(ctx, options = {}) {
       const { wrapper, select } = folderSelect(snapshot, selectedFolderId, 'Target folder');
       root.append(wrapper);
       const source = el('dl', 'nt-source');
-      const rows = [['Session', sessionTitle], ['Message', excerpt.messageId], ['Captured', new Date().toISOString()]];
+      const rows = [['Session', sessionTitle], ['Message', excerpt.messageId], ['Captured', new Date().toLocaleString()]];
       for (const [label, value] of rows) { source.append(el('dt', 'nt-source-label', label), el('dd', 'nt-source-value', value)); }
       root.append(el('p', 'nt-muted', 'The note keeps this session reference so you can find it again.'), source);
       button(actions, 'Save note', run(async () => {
+        // 跳转到新笔记前先离开当前笔记：草稿落库失败则不跳转，也不丢捕获内容。
+        const left = await leaveCurrentNote();
+        if (!left) throw new Error('The current draft could not be saved, so the captured note was not opened.');
         const created = await ctx.call('notes.create', {
           title: title.value,
           body: body.value,
@@ -436,6 +532,12 @@ export function activate(ctx, options = {}) {
         const updated = await ctx.call('notes.update', { id: note.id, title: title.value });
         if (ds.aborted) return;
         publish({ notes: updated.notes, folders: updated.folders });
+        // 重命名的是当前选中笔记时，编辑区标题框与标题草稿同步为新标题，
+        // 并标记为「用户已改写」——后续保存不会把标题改回旧值。
+        if (note.id === selectedNoteId) {
+          titleValue = title.value; titleFor = note.id; titleTouched = true;
+          if (editorTitleInput) editorTitleInput.value = title.value;
+        }
         close();
       }), ds, { variant: 'default' });
     });
@@ -510,7 +612,6 @@ export function activate(ctx, options = {}) {
 
   function mountLibrary(container, hostSignal) {
     const scope = lifetime(hostSignal, ctx.signal), signal = scope.signal;
-    viewScopeSignal = signal;
     const root = el('div', 'nt-root nt-library');
     const toolbar = el('div', 'nt-toolbar'), error = el('p', 'nt-error');
     error.setAttribute('role', 'alert');
@@ -570,7 +671,12 @@ export function activate(ctx, options = {}) {
         content: (node, treeSignal) => {
           const handle = ctx.ui.mountButton(node, {
             label: 'All notes', size: 'sm', variant: selectedFolderId === null ? 'default' : 'ghost',
-            onClick: () => { selectedFolderId = null; selectedNoteId = null; render(); },
+            // 回到 All notes 同样先离开当前笔记：草稿落库失败则阻止切换。
+            onClick: async () => {
+              const left = await leaveCurrentNote();
+              if (!left) return;
+              selectedFolderId = null; selectedNoteId = null; render();
+            },
           }, { signal: treeSignal });
           return () => handle.dispose();
         },
@@ -588,12 +694,16 @@ export function activate(ctx, options = {}) {
       listRoot.replaceChildren();
       const visible = visibleNotes(state);
       if (!visible.length) {
-        // 两种空态：笔记库为空给新建引导，筛选无匹配给清空入口。
-        if (state.notes.length) {
+        // 三种空态：库为空给新建引导；搜索或筛选无匹配给清空入口；
+        // 选中文件夹为空时只提示「文件夹为空」，不出现清空筛选按钮。
+        const filtering = Boolean(searchText.trim()) || sourceFilter !== 'all';
+        if (filtering) {
           listRoot.append(el('p', 'nt-empty', 'No notes match the current search and source filter.'));
           const clear = el('button', 'nt-link', 'Clear filters');
           clear.addEventListener('click', () => { clearFilters(); }, { signal: listSignal });
           listRoot.append(clear);
+        } else if (selectedFolderId !== null) {
+          listRoot.append(el('p', 'nt-empty', 'This folder is empty. Notes captured or written here will show up in this list.'));
         } else {
           listRoot.append(el('p', 'nt-empty', 'No notes here yet. Use New note to write one, or capture one from a session.'));
         }
@@ -603,13 +713,17 @@ export function activate(ctx, options = {}) {
         const item = el('li', 'nt-item');
         if (note.id === selectedNoteId) item.classList.add('nt-item-selected');
         const head = el('button', 'nt-item-title', note.title);
-        // 切换笔记前先 flush 未保存改动，避免草稿丢失。
+        // 切换笔记前先离开当前笔记：草稿落库失败则阻止切换，保留草稿与错误提示。
         head.addEventListener('click', async () => {
-          await flushDraft();
+          if (note.id === selectedNoteId) return;
+          const left = await leaveCurrentNote();
+          if (!left) return;
           selectedNoteId = note.id;
+          // 选中即聚焦：焦点交给编辑区，点击列表行后可直接开始输入。
+          focusTarget = note.id;
           render();
         }, { signal: listSignal });
-        const summary = el('p', 'nt-item-summary', String(note.body ?? '').split('\n')[0] ?? '');
+        const summary = el('p', 'nt-item-summary', summaryOf(note));
         const meta = el('div', 'nt-item-meta');
         meta.append(el('span', 'nt-item-time', new Date(note.updated_at).toLocaleString()));
         const badge = el('span', 'nt-badge');
@@ -655,8 +769,14 @@ export function activate(ctx, options = {}) {
       }, { signal: editorSignal });
       meta.append(wrapper);
       meta.append(el('span', 'nt-updated', `Updated ${new Date(note.updated_at).toLocaleString()}`));
+      // 捕获引文：超过展示上限时截断，全文放在 title 属性里。
       const captured = String(note.source?.captured_text ?? '');
-      if (captured) meta.append(el('blockquote', 'nt-captured', captured));
+      if (captured) {
+        const shown = captured.length > CAPTURED_PREVIEW ? `${captured.slice(0, CAPTURED_PREVIEW)}…` : captured;
+        const quote = el('blockquote', 'nt-captured', shown);
+        quote.setAttribute('title', captured);
+        meta.append(quote);
+      }
       return meta;
     }
     function renderEditor(state) {
@@ -691,11 +811,21 @@ export function activate(ctx, options = {}) {
         return;
       }
       if (editing && draftFor !== note.id) { draft = String(note.body ?? ''); draftFor = note.id; }
-      if (titleFor !== note.id) { titleValue = String(note.title ?? ''); titleFor = note.id; titleTouched = false; }
+      // 标题草稿属于「当前选中笔记」：换笔记时重新取账本标题；
+      // 账本标题仍是默认占位时标题框留空（用 placeholder 提示），保存时按默认标题规则补全。
+      if (titleFor !== note.id) {
+        const ledger = String(note.title ?? '');
+        titleValue = ledger === UNTITLED ? '' : ledger;
+        titleFor = note.id; titleTouched = false;
+      }
       const bar = el('div', 'nt-editor-bar');
       const title = el('input', 'nt-title');
       title.value = titleValue;
       title.setAttribute('aria-label', TITLE_LABEL);
+      title.setAttribute('placeholder', UNTITLED);
+      // 标题长度上限与账本一致（200 字符）。
+      title.maxLength = TITLE_LIMIT;
+      title.setAttribute('maxlength', String(TITLE_LIMIT));
       title.addEventListener('input', () => { titleValue = title.value; titleTouched = true; markUnsaved(); }, { signal: editorSignal });
       editorTitleInput = title;
       bar.append(title);
@@ -707,47 +837,61 @@ export function activate(ctx, options = {}) {
       bar.append(stateLabel);
       const actions = el('div', 'nt-actions');
       bar.append(actions);
+      // 快捷键绑定在编辑区容器上：标题框、编辑态与预览态下都能拦截 Ctrl/Cmd+S。
+      editorRoot.addEventListener('keydown', event => {
+        if (!(event.ctrlKey || event.metaKey) || (event.key !== 's' && event.key !== 'S')) return;
+        event.preventDefault();
+        void flushDraft({ force: true });
+      }, { signal: editorSignal });
       editorRoot.append(bar, renderMeta(state, note, editorSignal));
       const pane = el('div', 'nt-pane');
       editorRoot.append(pane);
       // 操作按钮全部登记到本轮编辑区控件表：重建时统一释放。
       editorWidgets.push(button(actions, editing ? 'Preview' : 'Edit', async () => {
-        await flushDraft();
+        // 切换模式前 flush：落库失败则保持当前模式，草稿与提示都留在原处。
+        const ok = await flushDraft();
+        if (!ok) return;
         editing = !editing;
         render();
       }, editorSignal));
       editorWidgets.push(button(actions, 'Save', () => flushDraft({ force: true }), editorSignal, { variant: 'default' }));
       refineButton = button(actions, 'Refine with AI', async () => {
-        await flushDraft();
+        // 整理前 flush：落库失败则不发起整理请求，避免拿旧正文去整理。
+        const ok = await flushDraft();
+        if (!ok) return;
         await refineNote(note, editorSignal, refineButton);
       }, editorSignal);
       editorWidgets.push(refineButton);
       editorWidgets.push(button(actions, 'Move to folder', () => moveNote(note, editorSignal), editorSignal));
       editorWidgets.push(button(actions, 'Export md', async () => {
-        await flushDraft();
+        const ok = await flushDraft();
+        if (!ok) return;
         await exportNote(note, editorSignal);
       }, editorSignal));
       editorWidgets.push(button(actions, 'Delete', () => deleteNote(note, editorSignal), editorSignal, { variant: 'destructive' }));
       if (editing) {
         // 编辑区是插件自有的多行 textarea：Enter 正常换行，不被任何提交逻辑拦截；
-        // Ctrl/Cmd+S 触发一次即时保存。宿主聊天输入框的「Enter 即发送」约定不适用长文笔记。
+        // Ctrl/Cmd+S 的拦截绑定在编辑区容器上（覆盖标题框与预览态）。
         const area = el('textarea', 'nt-editor-textarea');
         area.setAttribute('aria-label', EDITOR_LABEL);
         area.value = bodyOf(note);
         area.addEventListener('input', () => { draft = area.value; markUnsaved(); }, { signal: editorSignal });
-        area.addEventListener('keydown', event => {
-          if (!(event.ctrlKey || event.metaKey) || (event.key !== 's' && event.key !== 'S')) return;
-          event.preventDefault();
-          void flushDraft({ force: true });
-        }, { signal: editorSignal });
         editorArea = area;
         pane.append(area);
-        // 立即新建后把焦点交给编辑区。
+        // 选中即聚焦：编辑态把焦点交给正文输入框。
         if (focusTarget === note.id) { focusTarget = null; area.focus?.(); }
       } else {
         markdownHandle = widget(ctx.ui.mountMarkdown(pane, { text: bodyOf(note) }, { signal: editorSignal }), editorSignal);
         editorWidgets.push(markdownHandle);
+        // 预览态没有输入框：焦点交给编辑区容器（可编程聚焦，不进 Tab 序列）。
+        if (focusTarget === note.id) {
+          focusTarget = null;
+          editorRoot.setAttribute('tabindex', '-1');
+          editorRoot.focus?.();
+        }
       }
+      // 重建编辑区时草稿与账本不一致：显示未保存并安排自动保存，不谎报已保存。
+      if (dirtyFor(note.id)) { saveState = 'unsaved'; renderSaveState(); scheduleAutosave(); }
     }
     // 视图级回调：保存状态标签与内联错误由当前视图提供，未挂载时为空实现。
     renderSaveState = () => { if (saveStateLabel) saveStateLabel.textContent = SAVE_LABEL[saveState] ?? ''; };
@@ -758,13 +902,27 @@ export function activate(ctx, options = {}) {
       const node = editorRoot.querySelector('.nt-editor-error');
       if (node && !signal.aborted) node.textContent = editorErrorText;
     };
+    // 保存成功后收起内联错误提示。
+    clearEditorError = () => {
+      if (!editorErrorText) return;
+      editorErrorText = '';
+      const node = editorRoot.querySelector('.nt-editor-error');
+      if (node && !signal.aborted) node.textContent = '';
+    };
     render = () => {
       if (signal.aborted) return;
       const state = snapshot;
+      // 选中的文件夹已被删除（含随父文件夹级联删除）→ 回落「All notes」。
+      if (selectedFolderId !== null && !state.folders.some(folder => folder.id === selectedFolderId)) selectedFolderId = null;
       renderTree(state); renderList(state); renderEditor(state);
     };
-    // 列表栏的「New note」：立即创建一条归入当前选中文件夹的笔记并聚焦编辑区。
-    button(listBar, 'New note', () => createNoteImmediately(), signal, { variant: 'default' });
+    // 列表栏的「New note」：先离开当前笔记（草稿落库失败则不新建），
+    // 再立即创建一条归入当前选中文件夹的笔记并聚焦编辑区。
+    button(listBar, 'New note', async () => {
+      const left = await leaveCurrentNote();
+      if (!left) return;
+      await createNoteImmediately();
+    }, signal, { variant: 'default' });
     button(toolbar, 'New folder', () => createFolder(signal), signal);
     observe((state, loadError) => {
       if (signal.aborted) return;
@@ -776,8 +934,7 @@ export function activate(ctx, options = {}) {
       // 卸载前清理自动保存定时器，并把未保存改动写回账本。
       if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
       void persistDraft(selectedNoteId, { silent: true });
-      render = () => {}; renderSaveState = () => {}; showEditorError = () => {}; syncEditorDraft = () => {};
-      viewScopeSignal = null;
+      render = () => {}; renderSaveState = () => {}; showEditorError = () => {}; syncEditorDraft = () => {}; clearEditorError = () => {};
       root.remove();
     };
   }
@@ -805,7 +962,12 @@ export function activate(ctx, options = {}) {
     shortcut: { scope: { views: ['library'] }, defaultBinding: 'mod+shift+n' },
     run() {
       ctx.app.openView('library');
-      void createNoteImmediately();
+      // 与「New note」按钮同一条路径：先离开当前笔记，草稿落库失败则不新建。
+      void (async () => {
+        const left = await leaveCurrentNote();
+        if (!left) return;
+        await createNoteImmediately();
+      })();
     },
   }));
   registrations.push(ctx.onNotification(() => { void refresh(); }));

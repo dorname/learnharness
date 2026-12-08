@@ -45,6 +45,12 @@
   border-radius: var(--nt-radius);
 }
 
+/* 编辑面板：纵向布局，正文编辑区与预览面板填满面板可用高度 */
+.nt-editor {
+  display: flex;
+  flex-direction: column;
+}
+
 .nt-notes {
   list-style: none;
   margin: 0;
@@ -115,10 +121,6 @@
   border: 1px solid var(--border);
   border-radius: var(--nt-radius);
   padding: 6px 8px;
-}
-
-.nt-source-filter {
-  width: auto;
 }
 
 /* 空态里的次级动作：清空筛选、回到新建引导 */
@@ -201,16 +203,24 @@
   padding: 6px 8px;
 }
 
+/* 来源筛选器是紧凑控件：不得被通用的 .nt-input { width: 100% } 覆盖成整行宽度。
+   规则必须声明在 .nt-input 之后，并提高一级特异性。 */
+.nt-list-bar .nt-source-filter {
+  width: auto;
+  flex: 0 0 auto;
+}
+
 /* 只有多行输入框才需要最小高度与纵向拉伸；单行 input/select 保持单行排版 */
 textarea.nt-input {
   min-height: 96px;
   resize: vertical;
 }
 
-/* 笔记正文编辑区：插件自有的长文 Markdown 输入框 */
+/* 笔记正文编辑区：插件自有的长文 Markdown 输入框，纵向填满编辑面板 */
 .nt-editor-textarea {
   width: 100%;
   box-sizing: border-box;
+  flex: 1;
   min-height: 260px;
   resize: vertical;
   font-family: inherit;
@@ -235,9 +245,13 @@ textarea.nt-input {
   opacity: 0.75;
 }
 
+/* 预览面板：与正文编辑区一样填满编辑面板的可用高度 */
 .nt-pane {
   margin-top: var(--nt-gap);
   min-height: 160px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
 }
 
 .nt-muted {

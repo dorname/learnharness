@@ -288,14 +288,20 @@ reported(test, 'ST-S01-05', '文件夹归类与筛选', async () => {
   await flush();
   await flush();
 
-  // 父文件夹行现在有子文件夹：展开箭头出现，计数含子孙。
+  // 父文件夹行现在有子文件夹：展开箭头出现，计数含子孙；新建子文件夹后父级已自动展开。
   const parentRow = f.app.querySelector(`[data-fixture-row="folder:${folder.id}"]`);
   const toggle = parentRow.querySelector('button[aria-expanded]');
   assert.ok(toggle, 'A parent folder must render a disclosure toggle.');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true', 'Creating a subfolder must auto-expand its parent folder.');
+  assert.ok(f.app.querySelector(`[data-fixture-row="folder:${subfolder.id}"]`), 'The subfolder row is missing from the tree.');
+  // 折叠后再展开：子文件夹行随展开状态出现与消失。
   toggle.click();
   await flush();
+  assert.equal(f.app.querySelector(`[data-fixture-row="folder:${subfolder.id}"]`), null, 'Collapsing the parent folder must hide the subfolder row.');
+  f.app.querySelector(`[data-fixture-row="folder:${folder.id}"]`).querySelector('button[aria-expanded]').click();
+  await flush();
   assert.ok(f.app.querySelector(`[data-fixture-row="folder:${subfolder.id}"]`), 'The subfolder row is missing from the tree.');
-  assert.equal(parentRow.querySelector('[data-fixture-cell="count"]').textContent, '2', 'The parent count must include the notes of its descendants.');
+  assert.equal(f.app.querySelector(`[data-fixture-row="folder:${folder.id}"]`).querySelector('[data-fixture-cell="count"]').textContent, '2', 'The parent count must include the notes of its descendants.');
   assert.equal(f.app.querySelector(`[data-fixture-row="folder:${subfolder.id}"]`).querySelector('[data-fixture-cell="count"]').textContent, '1');
 
   // 选中父文件夹时，列表含子文件夹里的笔记。
@@ -335,6 +341,14 @@ reported(test, 'ST-S01-05', '文件夹归类与筛选', async () => {
   await flush();
   assert.deepEqual(titlesOf(f).sort(), ['Proof', 'Rule']);
 
+  // 先选中子文件夹，再级联删除父文件夹：选中的文件夹随之消失，视图必须回落 All notes。
+  const subfolderRow = f.app.querySelector(`[data-fixture-row="folder:${subfolder.id}"]`);
+  const subfolderButton = [...subfolderRow.querySelectorAll('button')].find(node => node.textContent === 'Circles');
+  assert.ok(subfolderButton, 'The subfolder button is missing.');
+  subfolderButton.click();
+  await flush();
+  assert.deepEqual(titlesOf(f), ['Proof'], 'Only the notes of the selected subfolder are listed.');
+
   // 删除文件夹：笔记完整保留并归入未归类。
   click(openFolderMenu(f, document, 'Geometry'), 'Delete folder');
   await flush();
@@ -346,6 +360,9 @@ reported(test, 'ST-S01-05', '文件夹归类与筛选', async () => {
   assert.equal(f.store.state.folders.length, 0);
   assert.equal(f.store.state.notes.length, 3);
   assert.equal(f.store.state.notes.filter(note => note.folder_id === null).length, 3);
+  // 选中的子文件夹随父级一起被删除：列表回落 All notes 并正常展示全部笔记。
+  assert.ok(f.app.querySelector('[data-fixture-row="folder:all"]'), 'The All notes row is missing.');
+  assert.deepEqual(titlesOf(f).sort(), ['Loose', 'Proof', 'Rule'], 'The list must fall back to All notes after the selected folder is deleted.');
 
   // 重新挂载视图后，文件夹与笔记都还在。
   f.unmount();
@@ -362,5 +379,34 @@ reported(test, 'ST-S01-05', '文件夹归类与筛选', async () => {
   const auto = f.store.state.notes.at(-1);
   assert.equal(auto.title, 'Auto title');
   assert.equal(auto.body, '# Auto title\nrest of the body');
+
+  // 列表摘要：正文首个非空行与标题相同时改取下一个非空行，摘要不与标题重复。
+  await createNote(f, document, 'Same title', 'Same title\n\nsecond line body');
+  const sameItem = [...f.app.querySelectorAll('.nt-item')].find(node => node.querySelector('.nt-item-title')?.textContent === 'Same title');
+  assert.ok(sameItem, 'The note item is missing.');
+  assert.equal(sameItem.querySelector('.nt-item-summary')?.textContent, 'second line body', 'The list summary must not repeat the title.');
+
+  // 空文件夹：显示「文件夹为空」空态，且不提供「清空筛选」按钮。
+  click(f.app, 'New folder');
+  await flush();
+  const emptyDialog = dialogOf(document);
+  assert.ok(emptyDialog, 'The new-folder dialog is missing.');
+  emptyDialog.querySelector('input').value = 'Empty Box';
+  click(emptyDialog, 'Create');
+  await flush();
+  await flush();
+  const emptyFolder = f.store.state.folders.find(entry => entry.name === 'Empty Box');
+  assert.ok(emptyFolder, 'The empty folder was not created.');
+  const emptyRow = f.app.querySelector(`[data-fixture-row="folder:${emptyFolder.id}"]`);
+  assert.ok(emptyRow, 'The empty folder row is missing from the tree.');
+  const emptyButton = [...emptyRow.querySelectorAll('button')].find(node => node.textContent === 'Empty Box');
+  assert.ok(emptyButton, 'The empty folder button is missing.');
+  emptyButton.click();
+  await flush();
+  const emptyText = f.app.querySelector('.nt-empty')?.textContent ?? '';
+  assert.ok(emptyText, 'The empty-folder empty state is missing.');
+  assert.ok(!/match/i.test(emptyText), `The empty-folder state must not mention a search mismatch: ${emptyText}`);
+  assert.equal([...f.app.querySelectorAll('button')].filter(node => node.textContent === 'Clear filters').length, 0,
+    'The empty-folder state must not offer a clear-filters button.');
   f.dispose();
 });

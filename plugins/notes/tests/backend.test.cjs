@@ -298,6 +298,20 @@ reported(test, 'UT-S01-09', '溯源字段生成', async () => {
     });
     assert.equal(fallback.note.source.message_id, '');
     assert.equal(fallback.note.source.session_title, 'Untitled session');
+    // 超长引文：统一截断至 5000 字符（会话来源与 agent 来源同口径）
+    const long = 'x'.repeat(5200);
+    const clipped = await h.call('notes.create', {
+      title: 'Long excerpt', body: 'body.',
+      source: { kind: 'session', session_id: 's-3', message_id: 'm-8', session_title: 'Long', captured_text: long },
+    });
+    assert.equal(clipped.note.source.captured_text.length, 5000, 'The session captured_text must be clipped to 5000 characters.');
+    assert.equal(clipped.note.source.captured_text, long.slice(0, 5000));
+    const agentClipped = await h.call('notes.create', {
+      title: 'Agent excerpt', body: 'body.',
+      source: { kind: 'agent', session_id: 's-4', chat_id: 'c-1', captured_text: long },
+    });
+    assert.equal(agentClipped.note.source.captured_text.length, 5000, 'The agent captured_text must be clipped to 5000 characters.');
+    assert.equal(agentClipped.note.source.captured_text, long.slice(0, 5000));
   } finally { h.close(); }
 });
 

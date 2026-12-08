@@ -149,8 +149,10 @@ async function setup(options: { autosaveDelayMs?: number } = {}) {
 	// 写入延迟与写入失败由用例控制，用来观察加载态与失败分支。
 	let updateDelay = 0;
 	let updateFailure: Error | null = null;
+	// 写入次数统计：用来识别「冗余保存」（例如标题带首尾空格导致的重复落库）。
+	let updateCalls = 0;
 
-	// 真实后端：写入成功后广播 notes-changed，前端按宿主路径收到通知并后台刷新。
+	// 真实后端：写入成功后广播 notes-changed，前端按宿主路径收到通知后后台刷新。
 	createBackend({
 		manifest: { id: "notes" },
 		directory: path.join(dataRoot, "code"),
@@ -160,6 +162,7 @@ async function setup(options: { autosaveDelayMs?: number } = {}) {
 		handle(name: string, handler: (input: unknown) => unknown) {
 			const wrapped = name === "notes.update"
 				? async (input: unknown) => {
+					updateCalls += 1;
 					if (updateDelay) await new Promise(resolve => setTimeout(resolve, updateDelay));
 					if (updateFailure) throw updateFailure;
 					return handler(input);
@@ -192,6 +195,7 @@ async function setup(options: { autosaveDelayMs?: number } = {}) {
 		readNotes, readFolders,
 		delayUpdate(ms: number) { updateDelay = ms; },
 		failUpdate(error: Error | null) { updateFailure = error; },
+		updateCalls() { return updateCalls; },
 		async dispose() {
 			await act(async () => { activation.abort(); backendController.abort(); root.unmount(); });
 			await new Promise(resolve => setTimeout(resolve, 5));
@@ -325,6 +329,244 @@ reported(it, "ST-S01-07", "真实宿主界面：撰写与保存", async () => {
 			assert.equal(widgetCount(), editBaseline.total, "Switching back to edit mode must restore the widget baseline.");
 		}
 
+		// 9) 草稿安全：离开当前笔记前草稿必须落库；仍是空的笔记离开后自动清理。
+		const h2 = await setup({ autosaveDelayMs: 60000 });
+		try {
+			const c2 = h2.container;
+			const newBtn2 = findButton(c2, "New note");
+			assert.ok(newBtn2, "The New note button is missing.");
+			await act(async () => { newBtn2!.click(); });
+			await act(async () => { await flush(); });
+			const area2 = c2.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
+			assert.ok(area2, "The immediate new note must open the editor.");
+			area2!.value = "draft kept in memory";
+			area2!.dispatchEvent(new h2.dom.window.Event("input", { bubbles: true }));
+			assert.equal(c2.querySelector(".nt-save-state")?.textContent, "Unsaved", "The draft must be marked unsaved.");
+
+			// 9a) 点击「New note」离开：旧草稿必须先落库。
+			await act(async () => { newBtn2!.click(); });
+			await act(async () => { await flush(); });
+			let notes2 = await h2.readNotes();
+			assert.equal(notes2.length, 2, "Leaving the note must create the next note.");
+			assert.ok(notes2.some(note => note.body === "draft kept in memory"), "Leaving via New note must persist the draft first.");
+
+			// 9b) 触发 new-note 动作离开：同样走统一的离开入口。
+			const area3 = c2.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
+			assert.ok(area3, "The editor textarea is missing.");
+			area3!.value = "second draft";
+			area3!.dispatchEvent(new h2.dom.window.Event("input", { bubbles: true }));
+			const newAction = h2.actions.get("new-note");
+			assert.ok(newAction, "The new-note action is not registered.");
+			await act(async () => { (newAction as { run: (input?: unknown) => void }).run({}); await flush(); });
+			notes2 = await h2.readNotes();
+			assert.ok(notes2.some(note => note.body === "second draft"), "The new-note action must persist the draft before creating a note.");
+
+			// 9c) 点击树上的文件夹离开：草稿同样先落库。
+			const newFolder2 = findButton(c2, "New folder");
+			assert.ok(newFolder2, "The New folder button is missing.");
+			await act(async () => { newFolder2!.click(); });
+			await act(async () => { await flush(); });
+			const folderDialog2 = h2.dom.document.querySelector<HTMLElement>("[data-plugin-ui-dialog-scroll]");
+			assert.ok(folderDialog2, "The new-folder dialog did not open.");
+			folderDialog2!.querySelector<HTMLInputElement>("input")!.value = "Drafts";
+			await act(async () => { findButton(folderDialog2!, "Create")!.click(); await flush(); });
+			const area4 = c2.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
+			assert.ok(area4, "The editor textarea is missing.");
+			area4!.value = "third draft";
+			area4!.dispatchEvent(new h2.dom.window.Event("input", { bubbles: true }));
+			const folderRow2 = c2.querySelector<HTMLElement>("[data-plugin-tree-row^='folder:']");
+			assert.ok(folderRow2, "The folder rows are missing.");
+			const folderButton2 = [...c2.querySelectorAll<HTMLElement>("[data-plugin-tree-row] button")]
+				.find(node => node.textContent?.trim() === "Drafts");
+			assert.ok(folderButton2, "The folder name button is missing.");
+			await act(async () => { folderButton2!.click(); await flush(); });
+			notes2 = await h2.readNotes();
+			assert.ok(notes2.some(note => note.body === "third draft"), "Leaving via a tree folder must persist the draft.");
+
+			// 9d) 点击「All notes」离开：草稿同样先落库。
+			await act(async () => { newBtn2!.click(); await flush(); });
+			const area5 = c2.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
+			assert.ok(area5, "The editor textarea is missing.");
+			area5!.value = "fourth draft";
+			area5!.dispatchEvent(new h2.dom.window.Event("input", { bubbles: true }));
+			const allRow2 = c2.querySelector<HTMLElement>("[data-plugin-tree-row='folder:all']");
+			assert.ok(allRow2, "The All notes tree row is missing.");
+			const allButton2 = [...allRow2!.querySelectorAll<HTMLElement>("button")].find(node => node.textContent?.trim() === "All notes");
+			assert.ok(allButton2, "The All notes button is missing.");
+			await act(async () => { allButton2!.click(); await flush(); });
+			notes2 = await h2.readNotes();
+			assert.ok(notes2.some(note => note.body === "fourth draft"), "Leaving via All notes must persist the draft.");
+
+			// 9e) 新建后不输入直接离开：仍为空的笔记被自动清理；有内容的笔记保留。
+			await act(async () => { newBtn2!.click(); await flush(); });
+			notes2 = await h2.readNotes();
+			const emptyCount = notes2.filter(note => note.body.trim() === "" && note.title === "Untitled").length;
+			assert.equal(emptyCount, 1, "The new note must exist before leaving it.");
+			const allRow3 = c2.querySelector<HTMLElement>("[data-plugin-tree-row='folder:all']");
+			assert.ok(allRow3, "The All notes tree row is missing.");
+			const allButton3 = [...allRow3!.querySelectorAll<HTMLElement>("button")].find(node => node.textContent?.trim() === "All notes");
+			assert.ok(allButton3, "The All notes button is missing.");
+			await act(async () => { allButton3!.click(); await flush(); });
+			notes2 = await h2.readNotes();
+			assert.equal(notes2.filter(note => note.body.trim() === "" && note.title === "Untitled").length, 0, "An untouched empty note must be removed on leave.");
+			assert.equal(notes2.length, 4, "The notes with content must be kept.");
+			assert.ok(notes2.some(note => note.body === "draft kept in memory"), "The kept drafts must stay in the ledger.");
+			assert.deepEqual(h2.runtimeErrors, [], "The host reported plugin UI errors.");
+		} finally {
+			await h2.dispose();
+		}
+
+		// 10) 写入失败阻止切换：草稿保留、提示可见、解除失败后保存成功。
+		const h3 = await setup({ autosaveDelayMs: 60000 });
+		try {
+			const c3 = h3.container;
+			const newBtn3 = findButton(c3, "New note");
+			assert.ok(newBtn3, "The New note button is missing.");
+			await act(async () => { newBtn3!.click(); await flush(); });
+			const body3 = c3.querySelector<HTMLTextAreaElement>(".nt-editor-textarea")!;
+			body3.value = "first body";
+			body3.dispatchEvent(new h3.dom.window.Event("input", { bubbles: true }));
+			await act(async () => { newBtn3!.click(); await flush(); });
+			const body4 = c3.querySelector<HTMLTextAreaElement>(".nt-editor-textarea")!;
+			body4.value = "second body";
+			body4.dispatchEvent(new h3.dom.window.Event("input", { bubbles: true }));
+			await act(async () => { findButton(c3, "Save")!.click(); await flush(); });
+			assert.equal((await h3.readNotes()).length, 2, "Both notes must exist.");
+
+			// 回到第一条笔记，写入未保存草稿。
+			const row3 = [...c3.querySelectorAll<HTMLElement>(".nt-item-title")].find(node => node.textContent?.trim() === "first body");
+			assert.ok(row3, "The note row is missing.");
+			await act(async () => { row3!.click(); await flush(); });
+			const draft3 = c3.querySelector<HTMLTextAreaElement>(".nt-editor-textarea")!;
+			draft3.value = "unsaved draft must stay";
+			draft3.dispatchEvent(new h3.dom.window.Event("input", { bubbles: true }));
+
+			// 注入写入失败后点击另一条笔记：切换必须被阻止。
+			h3.failUpdate(new Error("Ledger is read-only."));
+			const other3 = [...c3.querySelectorAll<HTMLElement>(".nt-item-title")].find(node => node.textContent?.trim() === "second body");
+			assert.ok(other3, "The other note row is missing.");
+			await act(async () => { other3!.click(); await flush(); });
+			assert.equal(c3.querySelector<HTMLTextAreaElement>(".nt-editor-textarea")?.value, "unsaved draft must stay", "A failed save must keep the draft and block the switch.");
+			assert.ok(c3.querySelector(".nt-editor-error[role='alert']")?.textContent?.includes("Ledger is read-only."), "The editor must report the failure inline.");
+			assert.ok(c3.querySelector(".nt-item-selected")?.textContent?.includes("first body"), "The selected note must not change when the save fails.");
+
+			// 解除失败注入后保存成功：提示消失、草稿落库。
+			h3.failUpdate(null);
+			await act(async () => { findButton(c3, "Save")!.click(); await flush(); });
+			assert.equal(c3.querySelector(".nt-editor-error[role='alert']")?.textContent?.trim(), "", "A successful save must clear the inline error.");
+			const saved3 = await h3.readNotes();
+			assert.equal(saved3.find(note => note.body === "unsaved draft must stay") !== undefined, true, "The retry must persist the draft.");
+			assert.deepEqual(h3.runtimeErrors, [], "The host reported plugin UI errors.");
+		} finally {
+			await h3.dispose();
+		}
+
+		// 11) 写入期间继续输入：不得误显「Saved」，最新输入最终落库。
+		const h4 = await setup({ autosaveDelayMs: 40 });
+		try {
+			const c4 = h4.container;
+			const newBtn4 = findButton(c4, "New note");
+			assert.ok(newBtn4, "The New note button is missing.");
+			await act(async () => { newBtn4!.click(); await flush(); });
+			const area4 = c4.querySelector<HTMLTextAreaElement>(".nt-editor-textarea")!;
+			area4.value = "a";
+			area4.dispatchEvent(new h4.dom.window.Event("input", { bubbles: true }));
+			h4.delayUpdate(250);
+			await act(async () => { await waitFor(() => c4.querySelector(".nt-save-state")?.textContent === "Saving…"); });
+			assert.equal(c4.querySelector(".nt-save-state")?.textContent, "Saving…", "The autosave must show the saving state.");
+			// 写入期间继续输入
+			area4.value = "ab";
+			area4.dispatchEvent(new h4.dom.window.Event("input", { bubbles: true }));
+			assert.notEqual(c4.querySelector(".nt-save-state")?.textContent, "Saved", "A pending write must never show the saved state.");
+			await act(async () => { await waitFor(() => c4.querySelector(".nt-save-state")?.textContent === "Saved"); });
+			assert.equal(c4.querySelector(".nt-save-state")?.textContent, "Saved", "The autosave must end in the saved state.");
+			const notes4 = await h4.readNotes();
+			assert.equal(notes4[0]!.body, "ab", "The latest input must reach the ledger.");
+			assert.deepEqual(h4.runtimeErrors, [], "The host reported plugin UI errors.");
+		} finally {
+			await h4.dispose();
+		}
+
+		// 12) 标题与快捷键：首尾空格归一后落库且不重复保存；选中即聚焦；Ctrl+S 全局拦截。
+		const h5 = await setup({ autosaveDelayMs: 40 });
+		try {
+			const c5 = h5.container;
+			const newBtn5 = findButton(c5, "New note");
+			assert.ok(newBtn5, "The New note button is missing.");
+			await act(async () => { newBtn5!.click(); await flush(); });
+			const area5 = c5.querySelector<HTMLTextAreaElement>(".nt-editor-textarea")!;
+			area5.value = "body for title";
+			area5.dispatchEvent(new h5.dom.window.Event("input", { bubbles: true }));
+			const titleInput5 = c5.querySelector<HTMLInputElement>(".nt-title");
+			assert.ok(titleInput5, "The editor title input is missing.");
+			assert.equal(titleInput5!.getAttribute("maxlength"), "200", "The title input must cap the title length.");
+			titleInput5!.value = "Fractions ";
+			titleInput5!.dispatchEvent(new h5.dom.window.Event("input", { bubbles: true }));
+			await act(async () => { findButton(c5, "Save")!.click(); await flush(); });
+			assert.equal(c5.querySelector(".nt-save-state")?.textContent, "Saved", "The save must end in the saved state.");
+			let notes5 = await h5.readNotes();
+			assert.equal(notes5[0]!.title, "Fractions", "The title must be trimmed before it reaches the ledger.");
+			const calls5 = h5.updateCalls();
+			// 继续停顿：归一后的标题不再算作改动，不得产生冗余保存。
+			await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+			assert.equal(h5.updateCalls(), calls5, "A trimmed title must not trigger a redundant save.");
+			assert.equal(c5.querySelector(".nt-save-state")?.textContent, "Saved", "A trimmed title must keep the saved state.");
+			assert.equal((await h5.readNotes()).length, 1, "A redundant save must not add ledger rows.");
+
+			// 选中列表行：焦点必须落在编辑区。
+			await act(async () => { newBtn5!.click(); await flush(); });
+			const second5 = c5.querySelector<HTMLTextAreaElement>(".nt-editor-textarea")!;
+			second5.value = "second note body";
+			second5.dispatchEvent(new h5.dom.window.Event("input", { bubbles: true }));
+			await act(async () => { findButton(c5, "Save")!.click(); await flush(); });
+			const row5 = [...c5.querySelectorAll<HTMLElement>(".nt-item-title")].find(node => node.textContent?.trim() === "Fractions");
+			assert.ok(row5, "The note row is missing.");
+			await act(async () => { row5!.click(); await flush(); });
+			assert.equal(h5.dom.document.activeElement, c5.querySelector(".nt-editor-textarea"), "Selecting a note must move the focus into the editor.");
+
+			// 标题框里按 Ctrl+S：必须被拦截并落库。
+			const titleInput6 = c5.querySelector<HTMLInputElement>(".nt-title");
+			assert.ok(titleInput6, "The editor title input is missing.");
+			titleInput6!.value = "Fractions";
+			titleInput6!.dispatchEvent(new h5.dom.window.Event("input", { bubbles: true }));
+			const titleShortcut = keyEvent(h5.dom.window, { key: "s", ctrlKey: true });
+			titleInput6!.dispatchEvent(titleShortcut);
+			assert.equal(titleShortcut.defaultPrevented, true, "Ctrl+S in the title input must be intercepted.");
+			await act(async () => { await flush(); });
+			notes5 = await h5.readNotes();
+			assert.equal(notes5.find(note => note.title === "Fractions")?.body, "body for title", "Ctrl+S in the title input must save the draft.");
+
+			// 预览态下按 Ctrl+S：同样被拦截。
+			await act(async () => { findButton(c5, "Preview")!.click(); await flush(); });
+			const previewNode = c5.querySelector<HTMLElement>(".nt-editor .nt-pane [data-plugin-ui-widget]");
+			assert.ok(previewNode, "The preview widget is missing.");
+			const previewShortcut = keyEvent(h5.dom.window, { key: "s", ctrlKey: true });
+			previewNode!.dispatchEvent(previewShortcut);
+			assert.equal(previewShortcut.defaultPrevented, true, "Ctrl+S in the preview mode must be intercepted.");
+			await act(async () => { await flush(); });
+			assert.deepEqual(h5.runtimeErrors, [], "The host reported plugin UI errors.");
+		} finally {
+			await h5.dispose();
+		}
+
+		// 13) 首行标题：以 # 开头的数字不被当成 Markdown 标题标记。
+		const h6 = await setup({ autosaveDelayMs: 60000 });
+		try {
+			const c6 = h6.container;
+			const newBtn6 = findButton(c6, "New note");
+			assert.ok(newBtn6, "The New note button is missing.");
+			await act(async () => { newBtn6!.click(); await flush(); });
+			const area6 = c6.querySelector<HTMLTextAreaElement>(".nt-editor-textarea")!;
+			area6.value = "#123 keep hash";
+			area6.dispatchEvent(new h6.dom.window.Event("input", { bubbles: true }));
+			await act(async () => { findButton(c6, "Save")!.click(); await flush(); });
+			const notes6 = await h6.readNotes();
+			assert.equal(notes6[0]!.title, "#123 keep hash", "A leading hash without a space is not a Markdown title marker.");
+			assert.deepEqual(h6.runtimeErrors, [], "The host reported plugin UI errors.");
+		} finally {
+			await h6.dispose();
+		}
+
 		// 8) 全程零宿主校验异常：图标按钮、徽标与树都通过宿主强校验。
 		assert.equal(alertText(), "", "The library must not report an error.");
 		assert.deepEqual(h.runtimeErrors, [], "The host reported plugin UI errors.");
@@ -368,9 +610,11 @@ reported(it, "ST-S01-08", "真实宿主界面：组织与检索", async () => {
 		await act(async () => { await flush(); });
 		const area = container.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
 		assert.ok(area, "The immediate new note must open the editor.");
-		area!.value = "Rule of the day";
+		area!.value = "Rule of the day\nThe rule for today.";
 		area!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
 		await act(async () => { await waitFor(() => Boolean(container.querySelector(".nt-save-state")?.textContent === "Saved")); });
+		// 列表摘要取正文首个非空行；与标题相同时改取下一行，摘要不与标题重复。
+		assert.equal(container.querySelector(".nt-item-summary")?.textContent?.trim(), "The rule for today.", "The list summary must not repeat the title.");
 		const folderSelect = container.querySelector<HTMLSelectElement>(".nt-editor .nt-folder-select");
 		assert.ok(folderSelect, "The editor folder select is missing.");
 		selectOption(folderSelect!, folders[0]!.id);
@@ -414,13 +658,27 @@ reported(it, "ST-S01-08", "真实宿主界面：组织与检索", async () => {
 		assert.ok(subfolder, "The subfolder was not created.");
 		assert.equal(subfolder!.parent_id, folders[0]!.id);
 
-		// 5) 父文件夹行有展开箭头，计数含子孙文件夹的笔记。
+		// 5) 父文件夹行有展开箭头，计数含子孙文件夹的笔记；新建子文件夹后父级自动展开。
 		const parentRow = container.querySelector<HTMLElement>(`[data-plugin-tree-row='folder:${folders[0]!.id}']`);
 		assert.ok(parentRow, "The parent folder row is missing.");
 		const disclosure = parentRow!.querySelector("[data-plugin-tree-control='disclosure']");
 		assert.ok(disclosure, "A parent folder must render a disclosure arrow.");
+		assert.equal(disclosure!.getAttribute("aria-expanded"), "true", "Creating a subfolder must auto-expand its parent folder.");
+		assert.ok(container.querySelector<HTMLElement>(`[data-plugin-tree-row='folder:${subfolder!.id}']`), "The auto-expanded parent must show the subfolder row.");
 		const notesInSub = await h.readNotes();
 		assert.equal(notesInSub.length, 1);
+
+		// 5b) 选中空文件夹：显示「文件夹为空」空态，且不提供「清空筛选」按钮。
+		const subRow = container.querySelector<HTMLElement>(`[data-plugin-tree-row='folder:${subfolder!.id}']`);
+		assert.ok(subRow, "The subfolder row is missing.");
+		const subButton = [...subRow!.querySelectorAll<HTMLElement>("button")].find(node => node.textContent?.trim() === "Circles");
+		assert.ok(subButton, "The subfolder name button is missing.");
+		await act(async () => { subButton!.click(); await flush(); });
+		assert.deepEqual(titles(), [], "An empty folder must not list any note.");
+		const emptyState = container.querySelector(".nt-list .nt-empty")?.textContent ?? "";
+		assert.ok(emptyState.length > 0, "The empty-folder empty state is missing.");
+		assert.ok(!/match/i.test(emptyState), `The empty-folder state must not mention a search mismatch: ${emptyState}`);
+		assert.equal(findButton(container, "Clear filters"), undefined, "The empty-folder state must not offer a clear-filters button.");
 
 		// 6) 选中父文件夹：列表含该文件夹及其子孙文件夹的笔记。
 		const folderButton = [...parentRow!.querySelectorAll<HTMLElement>("button")].find(node => node.textContent?.trim() === "Algebra");
@@ -461,7 +719,15 @@ reported(it, "ST-S01-08", "真实宿主界面：组织与检索", async () => {
 		await act(async () => { await flush(); });
 		assert.deepEqual(titles(), ["Rule of the day"], "Clearing the source filter must restore the list.");
 
-		// 9) 删除文件夹：笔记完整保留并归入未归类。
+		// 9) 先选中子文件夹，再级联删除父文件夹：选中的文件夹随之消失。
+		const subRow2 = container.querySelector<HTMLElement>(`[data-plugin-tree-row='folder:${subfolder!.id}']`);
+		assert.ok(subRow2, "The subfolder row is missing.");
+		const subButton2 = [...subRow2!.querySelectorAll<HTMLElement>("button")].find(node => node.textContent?.trim() === "Circles");
+		assert.ok(subButton2, "The subfolder name button is missing.");
+		await act(async () => { subButton2!.click(); await flush(); });
+		assert.deepEqual(titles(), [], "The subfolder holds no note.");
+
+		// 10) 删除文件夹：笔记完整保留并归入未归类。
 		const deleteTrigger = container.querySelector<HTMLElement>(`[data-plugin-tree-row='folder:${folders[0]!.id}'] button[aria-label='Folder actions for Algebra']`);
 		assert.ok(deleteTrigger, "The folder menu trigger is missing.");
 		await act(async () => { deleteTrigger!.click(); });
@@ -481,6 +747,32 @@ reported(it, "ST-S01-08", "真实宿主界面：组织与检索", async () => {
 		notes = await h.readNotes();
 		assert.equal(notes.length, 1, "Deleting a folder must keep its notes.");
 		assert.equal(notes[0]!.folder_id, null, "The notes of a deleted folder must become uncategorized.");
+		// 级联删除后：选中的子文件夹已不存在，视图回落 All notes，列表正常展示。
+		assert.deepEqual(titles(), ["Rule of the day"], "The list must fall back to All notes after the selected folder is deleted.");
+
+		// 11) 重命名当前选中笔记：标题框同步为新标题，继续编辑保存也不改回旧标题。
+		const rowTitle = [...container.querySelectorAll<HTMLElement>(".nt-item-title")].find(node => node.textContent?.trim() === "Rule of the day");
+		assert.ok(rowTitle, "The note row is missing.");
+		await act(async () => { rowTitle!.click(); await flush(); });
+		const noteTrigger = container.querySelector<HTMLElement>("button[aria-label='Note actions for Rule of the day']");
+		assert.ok(noteTrigger, "The note menu trigger is missing.");
+		await act(async () => { noteTrigger!.click(); await flush(); });
+		const renameItem = [...dom.document.querySelectorAll<HTMLElement>("[role='menuitem']")].find(node => node.textContent?.trim() === "Rename");
+		assert.ok(renameItem, "The note menu is missing the rename item.");
+		await act(async () => { renameItem!.click(); await flush(); });
+		dialog = dialogScroll();
+		assert.ok(dialog, "The rename dialog did not open.");
+		dialog!.querySelector<HTMLInputElement>("input")!.value = "Renamed rule";
+		await act(async () => { findButton(dialog!, "Save")!.click(); await flush(); });
+		assert.equal(container.querySelector<HTMLInputElement>(".nt-title")?.value, "Renamed rule", "Renaming the current note must sync the title input.");
+		const editorArea = container.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
+		assert.ok(editorArea, "The editor textarea is missing.");
+		editorArea!.value = "Rule of the day\nThe rule for today, edited.";
+		editorArea!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+		await act(async () => { findButton(container, "Save")!.click(); await flush(); });
+		notes = await h.readNotes();
+		assert.equal(notes[0]!.title, "Renamed rule", "Saving after a rename must not revert the title.");
+		assert.equal(notes[0]!.body, "Rule of the day\nThe rule for today, edited.", "The edited body must be persisted.");
 
 		assert.deepEqual(h.runtimeErrors, [], "The host reported plugin UI errors.");
 	} finally {
@@ -608,6 +900,27 @@ reported(it, "ST-S01-09", "真实宿主界面：捕获、AI 整理与导出", as
 			URL.createObjectURL = originalCreate;
 			URL.revokeObjectURL = originalRevoke;
 		}
+		// 关闭导出对话框：后续捕获必须拿到新对话框。
+		const closeExport = findButton(dialog!, "Close");
+		assert.ok(closeExport, "The export dialog is missing the close button.");
+		await act(async () => { closeExport!.click(); await flush(); });
+
+		// 7) 超长引文：溯源栏截断展示，全文放在 title 属性里。
+		const longSelection = "L".repeat(200);
+		(dom.window as unknown as { getSelection: () => { toString: () => string } }).getSelection = () => ({
+			toString: () => longSelection,
+		});
+		await act(async () => {
+			capture!.run({ surface: "session", placement: "top-bar", view: { sessionId: "sess-2", kind: "teaching", title: "Long lesson", transcript: [{ id: "m-2", role: "assistant", parts: [{ type: "text", text: "assistant body" }] }] } } as never);
+			await flush();
+		});
+		dialog = dialogScroll();
+		assert.ok(dialog, "The capture dialog did not open for the long selection.");
+		await act(async () => { findButton(dialog!, "Save note")!.click(); await flush(); });
+		const quote = container.querySelector<HTMLElement>(".nt-captured");
+		assert.ok(quote, "The captured quote is missing from the provenance bar.");
+		assert.ok((quote!.textContent?.length ?? 0) <= 161, "The captured quote must be truncated for display.");
+		assert.equal(quote!.getAttribute("title"), longSelection, "The captured quote must keep the full text in the title attribute.");
 
 		assert.deepEqual(h.runtimeErrors, [], "The host reported plugin UI errors.");
 	} finally {

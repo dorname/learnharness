@@ -44,6 +44,10 @@ function atomicWrite(file, content, options = {}) {
 
 // 溯源信息：会话来源允许没有助手消息（message_id 为空串），
 // 会话标题缺失时回退到 'Untitled session'，避免无助手消息的会话捕获直接报错。
+// captured_text 统一截断至 5000 字符（与 save_note 工具 schema 口径一致），
+// session 与 agent 两种来源都适用。
+const CAPTURED_LIMIT = 5000;
+const capturedText = value => typeof value.captured_text === 'string' ? value.captured_text.slice(0, CAPTURED_LIMIT) : '';
 function noteSource(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail('A note needs a source.');
   const kind = value.kind;
@@ -55,12 +59,12 @@ function noteSource(value) {
       ? value.session_title.slice(0, 500)
       : 'Untitled session';
     return { kind: 'session', session_id: sessionId, message_id: messageId, session_title: sessionTitle,
-      captured_text: typeof value.captured_text === 'string' ? value.captured_text : '' };
+      captured_text: capturedText(value) };
   }
   if (kind === 'agent') {
     const sessionId = text(value.session_id, 'Session ID', 200);
     return { kind: 'agent', session_id: sessionId, chat_id: typeof value.chat_id === 'string' ? value.chat_id : '',
-      captured_text: typeof value.captured_text === 'string' ? value.captured_text : '' };
+      captured_text: capturedText(value) };
   }
   fail('Unknown note source.');
 }
