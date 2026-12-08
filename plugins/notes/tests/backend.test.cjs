@@ -371,6 +371,63 @@ reported(test, 'UT-S01-11', '中止协作检查', async () => {
   } finally { h.close(); }
 });
 
+reported(test, 'UT-S01-13', '写接口返回与列表同序', async () => {
+  const h = fixture();
+  try {
+    const created = [];
+    for (const title of ['A', 'B', 'C']) {
+      created.push((await h.call('notes.create', { title, body: `${title} body`, source: source() })).note);
+      // 相邻笔记的更新时间必须错开，倒序才可判定。
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    const titles = rows => rows.map(note => note.title);
+    const listed = await h.call('notes.list');
+    assert.deepEqual(titles(listed.notes), ['C', 'B', 'A'], 'notes.list must return the notes by updated_at descending.');
+
+    // 更新最早的那条：它必须浮到首位，且写接口返回的集合与 notes.list 同序。
+    const updated = await h.call('notes.update', { id: created[0].id, body: 'A updated' });
+    const afterUpdate = await h.call('notes.list');
+    assert.equal(titles(afterUpdate.notes)[0], 'A', 'The updated note must move to the front.');
+    assert.deepEqual(titles(updated.notes), titles(afterUpdate.notes), 'notes.update must return the notes in the same order as notes.list.');
+
+    // 新建文件夹：返回的笔记集合同样与 notes.list 同序。
+    const folder = await h.call('notes.folder.create', { name: 'F' });
+    assert.deepEqual(titles(folder.notes), titles(afterUpdate.notes), 'notes.folder.create must return the notes in the same order as notes.list.');
+
+    // 把笔记归入文件夹：归属变化不算内容改动，不推进更新时间，顺序保持不变，
+    // 写接口返回的集合仍与列表同序。
+    const moved = await h.call('notes.update', { id: created[1].id, folderId: folder.folder.id });
+    const afterMove = await h.call('notes.list');
+    assert.deepEqual(titles(moved.notes), titles(afterMove.notes), 'notes.update must keep the list order after moving a note.');
+    assert.deepEqual(titles(afterMove.notes), ['A', 'C', 'B'], 'Moving a note must not move it to the front of the list.');
+
+    // 新建与删除同理。
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const createdAgain = await h.call('notes.create', { title: 'D', body: 'D body', source: source() });
+    const afterCreate = await h.call('notes.list');
+    assert.deepEqual(titles(createdAgain.notes), titles(afterCreate.notes), 'notes.create must return the notes in the same order as notes.list.');
+    const deleted = await h.call('notes.delete', { id: created[2].id });
+    const afterDelete = await h.call('notes.list');
+    assert.deepEqual(titles(deleted.notes), titles(afterDelete.notes), 'notes.delete must return the notes in the same order as notes.list.');
+    assert.deepEqual(titles(afterDelete.notes), ['D', 'A', 'B'], 'The delete must not disturb the list order.');
+  } finally { h.close(); }
+
+  // 相同 updated_at 的笔记保持账本顺序（稳定排序），不得被随意打乱。
+  const tied = fixture();
+  try {
+    fs.mkdirSync(tied.directory, { recursive: true });
+    const stamp = '2026-01-01T00:00:00.000Z';
+    const rows = [
+      { id: 'n1', title: 'First', body: 'b', created_at: stamp, updated_at: stamp, folder_id: null, tags: [], source: { kind: 'manual' } },
+      { id: 'n2', title: 'Second', body: 'b', created_at: stamp, updated_at: stamp, folder_id: null, tags: [], source: { kind: 'manual' } },
+      { id: 'n3', title: 'Third', body: 'b', created_at: stamp, updated_at: '2025-12-31T00:00:00.000Z', folder_id: null, tags: [], source: { kind: 'manual' } },
+    ];
+    fs.writeFileSync(path.join(tied.directory, 'notes.jsonl'), rows.map(row => JSON.stringify(row)).join('\n'));
+    const listed = await tied.call('notes.list');
+    assert.deepEqual(listed.notes.map(note => note.title), ['First', 'Second', 'Third'], 'Notes with the same updated_at must keep their ledger order.');
+  } finally { tied.close(); }
+});
+
 reported(test, 'ST-S01-02', 'agent 代记端到端', async () => {
   const h = fixture();
   try {

@@ -12,6 +12,10 @@
   min-height: 0;
   color: var(--foreground);
   background: var(--background);
+  /* 三区布局按笔记库自身的可用宽度自适应，而不是看窗口宽度：
+     侧栏展开或折叠时都按容器宽度重新分配三列。 */
+  container-type: inline-size;
+  container-name: nt-root;
 }
 
 .nt-toolbar,
@@ -27,12 +31,51 @@
   justify-content: space-between;
 }
 
+/* 三区默认轨道：按比例分配（容器查询不支持时的兜底）。 */
 .nt-body {
   display: grid;
-  grid-template-columns: minmax(180px, 240px) minmax(220px, 320px) minmax(280px, 1fr);
+  grid-template-columns: minmax(170px, 0.85fr) minmax(200px, 1.15fr) minmax(320px, 2fr);
   gap: var(--nt-gap);
   flex: 1;
   min-height: 0;
+}
+
+/* 宽档：树与列表列封顶，编辑区占满余量。 */
+@container nt-root (min-width: 1100px) {
+  .nt-body {
+    grid-template-columns: minmax(180px, 240px) minmax(220px, 320px) minmax(280px, 1fr);
+  }
+}
+
+/* 中档：三列按约 0.83 : 1.1 : 1.9 的比例分配宽度。 */
+@container nt-root (min-width: 760px) {
+  .nt-body {
+    grid-template-columns: minmax(170px, 0.85fr) minmax(200px, 1.15fr) minmax(320px, 2fr);
+  }
+}
+
+/* 窄档：折排成两列——左列上放树（约 35% 高）、下放列表，
+   右列是通高的编辑区；三区都不出现横向滚动或静默裁切。 */
+@container nt-root (max-width: 759px) {
+  .nt-body {
+    grid-template-columns: clamp(210px, 38cqi, 260px) minmax(280px, 1fr);
+    grid-template-rows: 35% 1fr;
+  }
+
+  .nt-tree {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .nt-list {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .nt-editor {
+    grid-column: 2;
+    grid-row: 1 / -1;
+  }
 }
 
 .nt-tree,
@@ -98,22 +141,38 @@
   opacity: 0.7;
 }
 
+/* 更新时间列：单行省略号截断，完整时间在 title 属性里。 */
+.nt-item-time {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 来源徽标与行菜单按钮不被时间列挤压。 */
+.nt-item-meta .nt-badge,
+.nt-item-meta .nt-button {
+  flex-shrink: 0;
+}
+
 .nt-badge {
   display: inline-flex;
 }
 
-/* 列表栏：新建按钮、搜索框与来源筛选器常驻在列表顶部 */
+/* 列表栏固定两行：搜索框独占首行整宽，来源筛选器与「New note」分列次行左右。 */
 .nt-list-bar {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto 1fr;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
   margin-bottom: 8px;
 }
 
 .nt-search {
-  flex: 1 1 120px;
-  min-width: 120px;
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
   box-sizing: border-box;
   font: inherit;
   color: inherit;
@@ -177,6 +236,37 @@
   overflow-wrap: anywhere;
 }
 
+/* 树行：名称按钮占满余宽并单行省略，行菜单图标按钮固定在右侧同一行。 */
+.nt-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.nt-tree-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 2px 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nt-tree-label-selected {
+  font-weight: 600;
+}
+
+.nt-tree-row .nt-button {
+  flex-shrink: 0;
+}
+
 /* 编辑区顶部的内联错误提示 */
 .nt-editor-error {
   margin: 0 0 8px;
@@ -206,8 +296,16 @@
 /* 来源筛选器是紧凑控件：不得被通用的 .nt-input { width: 100% } 覆盖成整行宽度。
    规则必须声明在 .nt-input 之后，并提高一级特异性。 */
 .nt-list-bar .nt-source-filter {
+  grid-column: 1;
+  justify-self: start;
   width: auto;
   flex: 0 0 auto;
+}
+
+/* 「New note」按钮固定在列表栏次行的右侧。 */
+.nt-list-bar .nt-button {
+  grid-column: 2;
+  justify-self: end;
 }
 
 /* 只有多行输入框才需要最小高度与纵向拉伸；单行 input/select 保持单行排版 */

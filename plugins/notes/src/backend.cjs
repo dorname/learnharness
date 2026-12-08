@@ -74,7 +74,14 @@ function createBackend(ctx, options = {}) {
   }
   // 写成功后通知前端视图刷新（宿主 ctx.events.emit，主题非法时才由宿主抛错）
   const notify = reason => { ctx.events?.emit?.('notes-changed', { reason }); };
-  const snapshot = () => ({ notes: store.notes(), folders: store.folders() });
+  // 笔记排序口径：updated_at 倒序（最近更新在前）；时间相同时保持账本顺序（排序稳定）。
+  // 所有返回笔记集合的接口都经由 snapshot()，写接口与 notes.list 因此始终同序。
+  const byUpdatedDesc = (left, right) => {
+    const a = String(left?.updated_at ?? ''), b = String(right?.updated_at ?? '');
+    if (a === b) return 0;
+    return a < b ? 1 : -1;
+  };
+  const snapshot = () => ({ notes: [...store.notes()].sort(byUpdatedDesc), folders: store.folders() });
 
   function register(name, handler) {
     ctx.handle(name, async (input = {}) => {
@@ -97,9 +104,9 @@ function createBackend(ctx, options = {}) {
   register('notes.list', input => {
     const folderId = input.folderId === undefined || input.folderId === null ? null : String(input.folderId);
     const state = snapshot();
+    // 过滤不改变顺序：notes.list 与各写接口返回的集合始终是同一个排序口径。
     const notes = folderId === null ? state.notes : state.notes.filter(note => note.folder_id === folderId);
-    const sorted = [...notes].sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
-    return { notes: sorted, folders: state.folders };
+    return { notes, folders: state.folders };
   });
   registerWrite('notes.create', 'create', input => {
     const note = store.createNote({ title: input.title, body: input.body, source: input.source, folder_id: input.folderId ?? null });

@@ -163,7 +163,10 @@ function openStore(directory, options = {}) {
         next.folder_id = folderId;
       }
     }
-    next.updated_at = new Date().toISOString();
+    // 只有标题或正文真的变了才推进更新时间：调整归属（移入文件夹）不是内容改动，
+    // 无谓前移会让笔记在按更新时间倒序的列表里无端跳到首位。
+    const contentChanged = next.title !== current.title || next.body !== current.body;
+    next.updated_at = contentChanged ? new Date().toISOString() : current.updated_at;
     append(next);
     return next;
   }

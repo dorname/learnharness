@@ -267,12 +267,12 @@ test("notes 插件侧单元与场景测试全量通过", () => {
 	// 子进程必须真的跑了用例：node --test 见到继承来的 NODE_TEST_CONTEXT 会静默跳过。
 	assert.doesNotMatch(output, /skipping running files/, "The plugin test suite must actually run its cases.");
 	const passed = Number(/# pass (\d+)/.exec(output)?.[1] ?? 0);
-	assert.ok(passed >= 17, `The plugin test suite must pass all of its cases: ${output}`);
+	assert.ok(passed >= 18, `The plugin test suite must pass all of its cases: ${output}`);
 
-	// 插件侧的 17 个用例 ID 必须出现在合并后的 OpenLogos 结果文件里。
+	// 插件侧的 18 个用例 ID 必须出现在合并后的 OpenLogos 结果文件里。
 	const pluginCaseIds = [
 		"UT-S01-01", "UT-S01-02", "UT-S01-03", "UT-S01-04", "UT-S01-05", "UT-S01-06", "UT-S01-07", "UT-S01-08",
-		"UT-S01-09", "UT-S01-10", "UT-S01-11", "UT-S01-12",
+		"UT-S01-09", "UT-S01-10", "UT-S01-11", "UT-S01-12", "UT-S01-13",
 		"ST-S01-01", "ST-S01-02", "ST-S01-03", "ST-S01-04", "ST-S01-05",
 	];
 	const resultPath = path.join(repositoryRoot, "logos/resources/verify/test-results.jsonl");

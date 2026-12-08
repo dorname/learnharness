@@ -89,7 +89,13 @@ function backend() {
   const state = { notes: [], folders: [] };
   let counter = 0;
   const now = () => new Date().toISOString();
-  const sorted = () => [...state.notes].sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
+  // 排序口径与真实后端一致：updated_at 倒序，时间相同保持账本顺序。
+  // sorted() 永远返回新数组：state.notes 必须保持账本插入顺序，不得被原地排序改写。
+  const sorted = () => [...state.notes].sort((a, b) => {
+    const left = String(a?.updated_at ?? ''), right = String(b?.updated_at ?? '');
+    if (left === right) return 0;
+    return left < right ? 1 : -1;
+  });
   return {
     state,
     calls: [],
@@ -105,30 +111,32 @@ function backend() {
             source: input.source ?? { kind: 'manual' },
           };
           state.notes.push(note);
-          return { note, notes: state.notes, folders: state.folders };
+          return { note, notes: sorted(), folders: state.folders };
         }
         case 'notes.update': {
           const note = state.notes.find(note => note.id === input.id);
           if (!note) throw new Error('Note not found.');
+          const before = { title: note.title, body: note.body };
           if (input.title !== undefined) note.title = input.title;
           if (input.body !== undefined) note.body = input.body;
           if (input.folderId !== undefined) note.folder_id = input.folderId;
-          note.updated_at = now();
-          return { note, notes: state.notes, folders: state.folders };
+          // 与真实账本一致：只有标题或正文变了才推进更新时间（仅调整归属不算内容改动）。
+          if (note.title !== before.title || note.body !== before.body) note.updated_at = now();
+          return { note, notes: sorted(), folders: state.folders };
         }
         case 'notes.delete':
           state.notes = state.notes.filter(note => note.id !== input.id);
-          return { deleted: true, id: input.id, notes: state.notes, folders: state.folders };
+          return { deleted: true, id: input.id, notes: sorted(), folders: state.folders };
         case 'notes.folder.create': {
           const folder = { id: `f${++counter}`, name: input.name, parent_id: input.parentId ?? null };
           state.folders.push(folder);
-          return { folder, notes: state.notes, folders: state.folders };
+          return { folder, notes: sorted(), folders: state.folders };
         }
         case 'notes.folder.rename': {
           const folder = state.folders.find(folder => folder.id === input.id);
           if (!folder) throw new Error('Folder not found.');
           folder.name = input.name;
-          return { folder, notes: state.notes, folders: state.folders };
+          return { folder, notes: sorted(), folders: state.folders };
         }
         case 'notes.folder.delete': {
           // 与真实账本一致：连同子孙文件夹一并移除，笔记内容保留并归入未归类。
@@ -142,7 +150,7 @@ function backend() {
           }
           state.folders = state.folders.filter(folder => !removed.has(folder.id));
           for (const note of state.notes) if (note.folder_id && removed.has(note.folder_id)) note.folder_id = null;
-          return { removed: [...removed], notes: state.notes, folders: state.folders };
+          return { removed: [...removed], notes: sorted(), folders: state.folders };
         }
         case 'notes.export':
           return { fileName: 'note.md', markdown: '---\n---\n', path: '/tmp/note.md' };

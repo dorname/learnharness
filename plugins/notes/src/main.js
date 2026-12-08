@@ -32,6 +32,20 @@ const SAVE_LABEL = { idle: '', unsaved: 'Unsaved', saving: 'Saving…', saved: '
 const FLUSH_ROUNDS = 4;
 // 溯源栏里捕获引文的展示上限：超出部分截断，全文放在 title 属性里。
 const CAPTURED_PREVIEW = 160;
+// 更新时间展示口径：短格式本地化、不带秒（当年省略年份，跨年带年份），
+// 完整时间放在 title 属性里。列表行与归属栏共用同一套格式。
+const TIME_WITH_YEAR = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const TIME_NO_YEAR = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+function shortTime(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const formatter = date.getFullYear() === new Date().getFullYear() ? TIME_NO_YEAR : TIME_WITH_YEAR;
+  return formatter.format(date);
+}
+function fullTime(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
+}
 
 function lifetime(...parents) {
   const controller = new AbortController();
@@ -245,7 +259,13 @@ export function activate(ctx, options = {}) {
       const ids = descendantIds(selectedFolderId, state.folders);
       notes = notes.filter(note => note.folder_id && ids.has(note.folder_id));
     }
-    return notes;
+    // 排序在前端统一执行：最近更新的永远在前，不依赖最近一次后端调用的返回顺序。
+    // 时间相同保持原有相对顺序（排序稳定），不会让同刻笔记互相跳动。
+    return [...notes].sort((left, right) => {
+      const a = String(left?.updated_at ?? ''), b = String(right?.updated_at ?? '');
+      if (a === b) return 0;
+      return a < b ? 1 : -1;
+    });
   }
   const selectedNote = state => state.notes.find(note => note.id === selectedNoteId) ?? null;
   // 当前笔记的可见正文：有草稿时用草稿，否则用账本正文。
@@ -421,24 +441,27 @@ export function activate(ctx, options = {}) {
       return {
         key: `folder:${folder.id}`,
         content: (container, signal) => {
-          const handle = ctx.ui.mountButton(container, {
-            label: folder.name,
-            size: 'sm',
-            variant: selectedFolderId === folder.id ? 'default' : 'ghost',
-            // 切换文件夹前先离开当前笔记：草稿落库失败则阻止切换。
-            onClick: async () => {
-              const left = await leaveCurrentNote();
-              if (!left) return;
-              selectedFolderId = folder.id; selectedNoteId = null; render();
-            },
+          // 水平行：名称按钮占满余宽并单行省略，右侧同行放行菜单图标按钮。
+          const row = el('div', 'nt-tree-row');
+          const label = el('button', 'nt-tree-label');
+          label.type = 'button';
+          label.textContent = folder.name;
+          label.title = folder.name;
+          if (selectedFolderId === folder.id) label.classList.add('nt-tree-label-selected');
+          // 切换文件夹前先离开当前笔记：草稿落库失败则阻止切换。
+          label.addEventListener('click', async () => {
+            const left = await leaveCurrentNote();
+            if (!left) return;
+            selectedFolderId = folder.id; selectedNoteId = null; render();
           }, { signal });
-          const menuButton = ctx.ui.mountButton(container, {
+          row.append(label);
+          const menuButton = ctx.ui.mountButton(row, {
             label: `Folder actions for ${folder.name}`,
             icon: ICON_MORE,
             iconOnly: true,
             title: `Folder actions for ${folder.name}`,
             size: 'sm', variant: 'ghost',
-            onClick: () => ctx.ui.openMenu(container, {
+            onClick: () => ctx.ui.openMenu(row, {
               label: `Folder actions for ${folder.name}`,
               items: [
                 { key: 'subfolder', label: 'New subfolder', onSelect: () => createFolder(viewSignal, folder.id) },
@@ -447,7 +470,8 @@ export function activate(ctx, options = {}) {
               ],
             }, { signal: viewSignal }),
           }, { signal });
-          return () => { handle.dispose(); menuButton.dispose(); };
+          container.append(row);
+          return () => { menuButton.dispose(); };
         },
         // 计数列：本文件夹及其全部子孙文件夹里的真实笔记总数。
         cells: { count: String(noteCount(folder.id, state)) },
@@ -533,13 +557,16 @@ export function activate(ctx, options = {}) {
       const { wrapper, select } = folderSelect(snapshot, selectedFolderId, 'Target folder');
       root.append(wrapper);
       const source = el('dl', 'nt-source');
-      const rows = [['Session', sessionTitle], ['Message', excerpt.messageId], ['Captured', new Date().toLocaleString()]];
+      // 溯源信息只展示来源会话、捕获时间与摘录来源：内部消息 id 只留在数据里，不上界面。
+      const from = selection ? 'Page selection' : (excerpt.text ? 'Assistant message' : 'Nothing captured');
+      const rows = [['Session', sessionTitle], ['Captured', new Date().toLocaleString()], ['From', from]];
       for (const [label, value] of rows) { source.append(el('dt', 'nt-source-label', label), el('dd', 'nt-source-value', value)); }
       root.append(el('p', 'nt-muted', 'The note keeps this session reference so you can find it again.'), source);
-      button(actions, 'Save note', run(async () => {
-        // 跳转到新笔记前先离开当前笔记：草稿落库失败则不跳转，也不丢捕获内容。
+      // 两个保存入口共用同一条落库路径：先离开当前笔记（flush 失败则阻断、不丢捕获内容），
+      // 再落库；「Save note」留在当前会话，「Save & open in Notes」落库后打开笔记库。
+      const save = async open => {
         const left = await leaveCurrentNote();
-        if (!left) throw new Error('The current draft could not be saved, so the captured note was not opened.');
+        if (!left) throw new Error('The current draft could not be saved, so the captured note was not saved.');
         const created = await ctx.call('notes.create', {
           title: title.value,
           body: body.value,
@@ -549,9 +576,14 @@ export function activate(ctx, options = {}) {
         if (ds.aborted) return;
         // 先切换选中笔记再广播：详情区（溯源栏、编辑区）必须渲染刚捕获的这条笔记。
         selectedNoteId = created.note.id;
+        if (open) { editing = true; focusTarget = created.note.id; }
         publish({ notes: created.notes, folders: created.folders });
         close();
-      }), ds, { variant: 'default' });
+        // 打开笔记库由宿主导航负责：插件自己不切换视图。
+        if (open) ctx.app.openView?.('library');
+      };
+      button(actions, 'Save note', run(async () => { await save(false); }), ds, { variant: 'default' });
+      button(actions, 'Save & open in Notes', run(async () => { await save(true); }), ds, { variant: 'outline' });
     });
   }
   async function deleteNote(note, signal) {
@@ -653,6 +685,9 @@ export function activate(ctx, options = {}) {
 
   function mountLibrary(container, hostSignal) {
     const scope = lifetime(hostSignal, ctx.signal), signal = scope.signal;
+    // 笔记库默认处于编辑态：进入视图即可直接输入，不必先点「Edit」。
+    // 同一次使用中切到预览后保持预览，直到再次切换或新建笔记。
+    editing = true;
     const root = el('div', 'nt-root nt-library');
     const toolbar = el('div', 'nt-toolbar'), error = el('p', 'nt-error');
     error.setAttribute('role', 'alert');
@@ -684,6 +719,10 @@ export function activate(ctx, options = {}) {
     let editorKey = null, editorNoteId = null, editorScope = null, editorWidgets = [], markdownHandle = null;
     let editorArea = null, saveStateLabel = null, editorErrorText = '', refineButton = null;
     const editorRoot = editorSlot;
+    // 归属栏的独立容器与生命周期：只在归属数据变化时重建，
+    // 不动标题框、操作条与正文编辑区（重绘隔离规则不变）。
+    const metaSlot = el('div', 'nt-meta-slot');
+    let metaScope = null, metaWidgets = [], metaSignature = null;
 
     // 搜索框：按标题、正文与来源会话标题不区分大小写匹配。
     const searchInput = el('input', 'nt-search');
@@ -710,20 +749,26 @@ export function activate(ctx, options = {}) {
       const rows = [{
         key: 'folder:all',
         content: (node, treeSignal) => {
-          const handle = ctx.ui.mountButton(node, {
-            label: 'All notes', size: 'sm', variant: selectedFolderId === null ? 'default' : 'ghost',
-            // 回到 All notes 同样先离开当前笔记：草稿落库失败则阻止切换。
-            onClick: async () => {
-              const left = await leaveCurrentNote();
-              if (!left) return;
-              selectedFolderId = null; selectedNoteId = null; render();
-            },
+          // 水平行：名称按钮占满余宽并单行省略，计数列由宿主树渲染在右侧。
+          const row = el('div', 'nt-tree-row');
+          const label = el('button', 'nt-tree-label');
+          label.type = 'button';
+          label.textContent = 'All notes';
+          label.title = 'All notes';
+          if (selectedFolderId === null) label.classList.add('nt-tree-label-selected');
+          // 回到 All notes 同样先离开当前笔记：草稿落库失败则阻止切换。
+          label.addEventListener('click', async () => {
+            const left = await leaveCurrentNote();
+            if (!left) return;
+            selectedFolderId = null; selectedNoteId = null; render();
           }, { signal: treeSignal });
-          return () => handle.dispose();
+          row.append(label);
+          node.append(row);
+          return () => { row.remove(); };
         },
         cells: { count: String(state.notes.length) },
       }, ...folderRows(state, null, signal)];
-      const props = { label: 'Folders', rows, columns: [{ key: 'count', header: 'Notes', width: 60, align: 'right' }] };
+      const props = { label: 'Folders', rows, columns: [{ key: 'count', header: 'Notes', width: 44, align: 'right' }] };
       if (tree) tree.update(props); else tree = widget(ctx.ui.mountTree(treeSlot, props, { signal }), signal);
     }
     function renderList(state) {
@@ -756,7 +801,11 @@ export function activate(ctx, options = {}) {
         const head = el('button', 'nt-item-title', note.title);
         // 切换笔记前先离开当前笔记：草稿落库失败则阻止切换，保留草稿与错误提示。
         head.addEventListener('click', async () => {
-          if (note.id === selectedNoteId) return;
+          if (note.id === selectedNoteId) {
+            // 点击已选中的行：不走离开流程，也不重建编辑区，只把焦点交回编辑区。
+            focusEditor();
+            return;
+          }
           const left = await leaveCurrentNote();
           if (!left) return;
           selectedNoteId = note.id;
@@ -766,7 +815,10 @@ export function activate(ctx, options = {}) {
         }, { signal: listSignal });
         const summary = el('p', 'nt-item-summary', summaryOf(note));
         const meta = el('div', 'nt-item-meta');
-        meta.append(el('span', 'nt-item-time', new Date(note.updated_at).toLocaleString()));
+        // 更新时间：短格式（不带秒），完整时间放在 title 属性里。
+        const time = el('span', 'nt-item-time', shortTime(note.updated_at));
+        time.setAttribute('title', fullTime(note.updated_at));
+        meta.append(time);
         const badge = el('span', 'nt-badge');
         meta.append(badge);
         listWidgets.push(widget(ctx.ui.mountBadge(badge, { text: sourceLabel(note.source?.kind), color: SOURCE_COLOR[note.source?.kind] ?? SOURCE_COLOR.manual }, { signal: listSignal }), listSignal));
@@ -788,15 +840,54 @@ export function activate(ctx, options = {}) {
       listRoot.append(list);
     }
     // 溯源与归属栏：来源徽标、来源会话标题、所属文件夹、更新时间与捕获引文摘录。
-    function renderMeta(state, note, editorSignal) {
+    // 归属栏有独立的生命周期与数据签名：只在归属数据变化时重建，
+    // 数据未变化时控件原样保留（不打断正在展开的下拉）。
+    function metaSignatureOf(state, note) {
+      if (!note) return 'empty';
+      const source = note.source ?? {};
+      const folders = state.folders
+        .map(folder => `${folder.id}\u0000${folder.name}\u0000${folder.parent_id ?? ''}`)
+        .join('\u0001');
+      return JSON.stringify([
+        note.id, note.folder_id ?? '', note.updated_at ?? '',
+        source.kind ?? '', source.session_id ?? '', source.session_title ?? '',
+        source.captured_text ?? '', source.message_id ?? '', folders,
+      ]);
+    }
+    // 释放归属栏挂载的全部宿主控件，并中止它的子作用域。
+    function disposeMeta() {
+      for (const handle of metaWidgets.splice(0)) handle.dispose();
+      if (metaScope) { metaScope.abort(); metaScope = null; }
+      metaSignature = null;
+      metaSlot.replaceChildren();
+    }
+    function renderMeta(state, note) {
+      metaSignature = metaSignatureOf(state, note);
+      for (const handle of metaWidgets.splice(0)) handle.dispose();
+      if (metaScope) metaScope.abort();
+      metaScope = lifetime(signal);
+      const metaSignal = metaScope.signal;
       const meta = el('div', 'nt-meta');
       const badgeSlot = el('span', 'nt-badge');
       meta.append(badgeSlot);
-      editorWidgets.push(widget(ctx.ui.mountBadge(badgeSlot, { text: sourceLabel(note.source?.kind), color: SOURCE_COLOR[note.source?.kind] ?? SOURCE_COLOR.manual }, { signal: editorSignal }), editorSignal));
+      metaWidgets.push(widget(ctx.ui.mountBadge(badgeSlot, { text: sourceLabel(note.source?.kind), color: SOURCE_COLOR[note.source?.kind] ?? SOURCE_COLOR.manual }, { signal: metaSignal }), metaSignal));
       const kind = note.source?.kind;
       if (kind === 'session' || kind === 'agent') {
         const sessionTitle = String(note.source?.session_title ?? '') || String(note.source?.session_id ?? '') || 'Untitled session';
         meta.append(el('span', 'nt-source-title', sessionTitle));
+        // 来源会话回跳：先 flush 草稿，再确认会话仍在，最后经宿主导航打开该会话。
+        const sessionId = String(note.source?.session_id ?? '').trim();
+        if (sessionId) {
+          metaWidgets.push(button(meta, 'Open session', async () => {
+            const ok = await flushDraft();
+            if (!ok) return;
+            if (!(await sessionExists(sessionId))) {
+              showEditorError(`The source session of this note is no longer available.`);
+              return;
+            }
+            ctx.app.openSession?.(sessionId);
+          }, metaSignal));
+        }
       }
       // 所属文件夹下拉：切换即落库并刷新树与列表。
       const { wrapper, select } = folderSelect(state, note.folder_id ?? '', 'Folder', 'nt-folder-select');
@@ -804,12 +895,15 @@ export function activate(ctx, options = {}) {
       select.addEventListener('change', async () => {
         try {
           const updated = await ctx.call('notes.update', { id: note.id, folderId: select.value || null });
-          if (editorSignal.aborted) return;
+          if (metaSignal.aborted) return;
           publish({ notes: updated.notes, folders: updated.folders });
         } catch (cause) { showEditorError(message(cause)); }
-      }, { signal: editorSignal });
+      }, { signal: metaSignal });
       meta.append(wrapper);
-      meta.append(el('span', 'nt-updated', `Updated ${new Date(note.updated_at).toLocaleString()}`));
+      // 更新时间：短格式（不带秒），完整时间放在 title 属性里。
+      const updated = el('span', 'nt-updated', `Updated ${shortTime(note.updated_at)}`);
+      updated.setAttribute('title', fullTime(note.updated_at));
+      meta.append(updated);
       // 捕获引文：超过展示上限时截断，全文放在 title 属性里。
       const captured = String(note.source?.captured_text ?? '');
       if (captured) {
@@ -818,7 +912,25 @@ export function activate(ctx, options = {}) {
         quote.setAttribute('title', captured);
         meta.append(quote);
       }
-      return meta;
+      metaSlot.replaceChildren(meta);
+    }
+    // 来源会话是否仍然存在：宿主提供查询能力时以它为准；
+    // 宿主没有该能力时不在这里下结论，交由宿主的导航处理。
+    async function sessionExists(sessionId) {
+      const getSession = ctx.learning?.getSession;
+      if (typeof getSession !== 'function') return true;
+      try {
+        const session = await getSession(sessionId);
+        return Boolean(session);
+      } catch {
+        return false;
+      }
+    }
+    // 把焦点交回编辑区：编辑态聚焦正文输入框，预览态聚焦编辑区容器。
+    function focusEditor() {
+      if (editing && editorArea) { editorArea.focus?.(); return; }
+      editorRoot.setAttribute('tabindex', '-1');
+      editorRoot.focus?.();
     }
     function renderEditor(state) {
       const note = selectedNote(state);
@@ -828,6 +940,12 @@ export function activate(ctx, options = {}) {
         // 焦点、选区与未保存草稿都不丢；预览态只更新文本，不重建节点。
         if (!editing && note && markdownHandle) markdownHandle.update({ text: bodyOf(note) });
         renderSaveState();
+        // 归属栏只在归属数据变化时重建：数据未变就不动它的控件（不打断展开中的下拉）。
+        if (note) {
+          if (metaSignatureOf(state, note) !== metaSignature) renderMeta(state, note);
+        } else if (metaSignature !== null) {
+          disposeMeta();
+        }
         return;
       }
       // 重建前释放上一轮编辑区挂载的全部控件，并中止编辑区子 AbortController，
@@ -841,6 +959,8 @@ export function activate(ctx, options = {}) {
       editorArea = null; saveStateLabel = null; refineButton = null; editorTitleInput = null;
       // 换笔记时重置保存状态与内联错误：上一条笔记的状态不串台。
       if (editorNoteId !== (note?.id ?? null)) { editorNoteId = note?.id ?? null; saveState = 'idle'; editorErrorText = ''; }
+      // 归属栏随编辑区一起重建：先释放上一轮的归属控件。
+      disposeMeta();
       editorRoot.replaceChildren();
       // 编辑区顶部的内联错误提示（保存失败、模型不可用等）。
       const editorError = el('p', 'nt-editor-error');
@@ -884,9 +1004,10 @@ export function activate(ctx, options = {}) {
         event.preventDefault();
         void saveNow();
       }, { signal: editorSignal });
-      editorRoot.append(bar, renderMeta(state, note, editorSignal));
       const pane = el('div', 'nt-pane');
-      editorRoot.append(pane);
+      editorRoot.append(bar, metaSlot, pane);
+      // 归属栏内容填进独立容器：编辑区重建不影响它的控件句柄归属。
+      renderMeta(state, note);
       // 操作按钮全部登记到本轮编辑区控件表：重建时统一释放。
       editorWidgets.push(button(actions, editing ? 'Preview' : 'Edit', async () => {
         // 切换模式前 flush：落库失败则保持当前模式，草稿与提示都留在原处。
@@ -975,6 +1096,7 @@ export function activate(ctx, options = {}) {
       // 卸载前清理自动保存定时器，并把未保存改动写回账本。
       if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
       void persistDraft(selectedNoteId, { silent: true });
+      disposeMeta();
       render = () => {}; renderSaveState = () => {}; showEditorError = () => {}; syncEditorDraft = () => {}; clearEditorError = () => {};
       root.remove();
     };

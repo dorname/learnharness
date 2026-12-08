@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { it } from "node:test";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
 import { createRoot } from "react-dom/client";
 import { createPluginUiStore, PluginUiHost } from "../components/plugin-ui-host.tsx";
@@ -15,6 +16,8 @@ import { preparePluginShortcut } from "../src/core/plugin-shortcuts.ts";
 import type { PluginAction, PluginView } from "../src/core/plugins.ts";
 
 const require = createRequire(import.meta.url);
+// 仓库根目录：从测试文件位置推导，不依赖进程工作目录（样式表静态检查需要）。
+const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // OpenLogos 上报器：与插件包内用例共用同一份结果文件（logos/resources/verify/test-results.jsonl）
 const { reported } = require("../plugins/notes/tests/reporter.cjs") as {
 	reported: (test: typeof it, id: string, name: string, fn: () => Promise<void>) => void;
@@ -78,7 +81,7 @@ function selectOption(select: HTMLSelectElement, value: string) {
 type Harness = Awaited<ReturnType<typeof setup>>;
 
 /** 起一套真实宿主环境：真实前端 + 真实后端 + 真实插件 UI 宿主。 */
-async function setup(options: { autosaveDelayMs?: number } = {}) {
+async function setup(options: { autosaveDelayMs?: number; sessions?: string[] } = {}) {
 	const dom = parseHTML("<html><body><div id='root'></div><div id='view'></div></body></html>");
 	const globals = {
 		window: dom.window, self: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement,
@@ -104,6 +107,11 @@ async function setup(options: { autosaveDelayMs?: number } = {}) {
 	const ui = store.createUi({ signal: activation.signal, onError: error => { runtimeErrors.push(error); } });
 	const views = new Map<string, PluginView>(), actions = new Map<string, PluginAction>();
 
+	// 宿主导航调用序列：插件的「Save & open in Notes」与「Open session」都要经它跳转。
+	const navCalls = { openView: [] as string[], openSession: [] as string[] };
+	// 来源会话是否存在：用例可配置，缺失时 getSession 返回 null（会话已删除）。
+	const knownSessions = new Set(options.sessions ?? []);
+
 	// 前端上下文：调用直连真实后端操作，快捷键走宿主的真实校验。
 	const plugin = {
 		signal: activation.signal,
@@ -122,7 +130,13 @@ async function setup(options: { autosaveDelayMs?: number } = {}) {
 		},
 		onResync() { return () => {}; },
 		onAppEvent() { return () => {}; },
-		app: { openView() {} },
+		app: {
+			openView(id: string) { navCalls.openView.push(id); },
+			openSession(id: string) { navCalls.openSession.push(id); },
+		},
+		learning: {
+			getSession(id: string) { return knownSessions.has(id) ? { id, title: `Session ${id}` } : null; },
+		},
 		async call(operation: string, input?: unknown) {
 			const handler = handlers.get(operation);
 			if (!handler) throw new Error(`Unknown operation: ${operation}`);
@@ -151,6 +165,7 @@ async function setup(options: { autosaveDelayMs?: number } = {}) {
 	// 写入延迟与写入失败由用例控制，用来观察加载态与失败分支。
 	let updateDelay = 0;
 	let updateFailure: Error | null = null;
+	let createFailure: Error | null = null;
 	// 写入次数统计：用来识别「冗余保存」（例如标题带首尾空格导致的重复落库）。
 	let updateCalls = 0;
 
@@ -169,7 +184,12 @@ async function setup(options: { autosaveDelayMs?: number } = {}) {
 					if (updateFailure) throw updateFailure;
 					return handler(input);
 				}
-				: handler;
+				: name === "notes.create"
+					? async (input: unknown) => {
+						if (createFailure) throw createFailure;
+						return handler(input);
+					}
+					: handler;
 			handlers.set(name, wrapped);
 			return () => { handlers.delete(name); };
 		},
@@ -193,10 +213,11 @@ async function setup(options: { autosaveDelayMs?: number } = {}) {
 	const readFolders = async () => (await handlers.get("notes.list")!({}) as { folders: FolderRow[] }).folders;
 
 	return {
-		dom, container, handlers, actions, views, runtimeErrors, inference,
+		dom, container, handlers, actions, views, runtimeErrors, inference, navCalls, knownSessions,
 		readNotes, readFolders,
 		delayUpdate(ms: number) { updateDelay = ms; },
 		failUpdate(error: Error | null) { updateFailure = error; },
+		failCreate(error: Error | null) { createFailure = error; },
 		updateCalls() { return updateCalls; },
 		async dispose() {
 			await act(async () => { activation.abort(); backendController.abort(); root.unmount(); });
@@ -683,6 +704,71 @@ reported(it, "ST-S01-07", "真实宿主界面：撰写与保存", async () => {
 			await h8.dispose();
 		}
 
+		// 16) 列表顺序、默认编辑态与点击已选中行聚焦（全新激活的实例）。
+		const h9 = await setup({ autosaveDelayMs: 40 });
+		try {
+			const c9 = h9.container;
+			const titles9 = () => [...c9.querySelectorAll<HTMLElement>(".nt-item-title")].map(node => node.textContent?.trim() ?? "");
+			// 预置两条笔记：先建的更旧，后建的更新更晚。
+			await act(async () => {
+				await h9.handlers.get("notes.create")!({ title: "Older", body: "Older body.", source: { kind: "manual" } });
+				await flush();
+			});
+			await act(async () => {
+				await new Promise(resolve => setTimeout(resolve, 5));
+				await h9.handlers.get("notes.create")!({ title: "Newer", body: "Newer body.", source: { kind: "manual" } });
+				await flush();
+			});
+			await act(async () => { await waitFor(() => titles9().length === 2); });
+			assert.deepEqual(titles9(), ["Newer", "Older"], "The list must show the most recently updated note first.");
+
+			// 全新实例点击已有笔记：直接进入编辑态并聚焦编辑区，无需先点「Edit」。
+			const olderRow9 = [...c9.querySelectorAll<HTMLElement>(".nt-item-title")].find(node => node.textContent?.trim() === "Older");
+			assert.ok(olderRow9, "The older note row is missing.");
+			await act(async () => { olderRow9!.click(); await flush(); });
+			const area9 = c9.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
+			assert.ok(area9, "A fresh instance must open the selected note in edit mode.");
+			assert.equal(h9.dom.document.activeElement, area9, "A fresh instance must focus the editor when a note is selected.");
+
+			// 点击已选中的行：焦点回到编辑区（不走离开流程，也不重建编辑区）。
+			const search9 = c9.querySelector<HTMLInputElement>(".nt-search");
+			assert.ok(search9, "The search box is missing.");
+			await act(async () => { search9!.focus(); });
+			assert.equal(h9.dom.document.activeElement, search9, "The search box must take the focus.");
+			const olderRow9b = [...c9.querySelectorAll<HTMLElement>(".nt-item-title")].find(node => node.textContent?.trim() === "Older");
+			assert.ok(olderRow9b, "The older note row is missing.");
+			await act(async () => { olderRow9b!.click(); await flush(); });
+			assert.equal(h9.dom.document.activeElement, area9, "Clicking the selected note row must return the focus to the editor.");
+			assert.equal(c9.querySelector<HTMLTextAreaElement>(".nt-editor-textarea"), area9, "Clicking the selected note row must not rebuild the editor.");
+
+			// 编辑较早的笔记并保存：它浮到列表首位，归属栏的更新时间同步刷新。
+			const notes9Before = await h9.readNotes();
+			const olderBefore9 = notes9Before.find(note => note.title === "Older")!;
+			const updatedBefore9 = c9.querySelector<HTMLElement>(".nt-updated")?.getAttribute("title") ?? "";
+			assert.equal(updatedBefore9, new Date(olderBefore9.updated_at).toLocaleString(), "The provenance bar must show the full update time in the title attribute.");
+			const shortText9 = c9.querySelector<HTMLElement>(".nt-updated")?.textContent ?? "";
+			assert.doesNotMatch(shortText9, /:\d{2}:\d{2}/, `The update time must use the short format without seconds: ${shortText9}`);
+			await act(async () => {
+				area9!.value = "Older body, edited.";
+				area9!.dispatchEvent(new h9.dom.window.Event("input", { bubbles: true }));
+				await flush();
+			});
+			await act(async () => { findButton(c9, "Save")!.click(); await flush(); });
+			const notes9After = await h9.readNotes();
+			const olderAfter9 = notes9After.find(note => note.title === "Older")!;
+			assert.notEqual(olderAfter9.updated_at, olderBefore9.updated_at, "Saving must move the update time forward.");
+			assert.equal(c9.querySelector<HTMLElement>(".nt-updated")?.getAttribute("title"), new Date(olderAfter9.updated_at).toLocaleString(), "The provenance bar must refresh the update time after the save.");
+			assert.equal(titles9()[0], "Older", "The edited note must move to the top of the list.");
+
+			// 新建的笔记位于列表首位。
+			await act(async () => { findButton(c9, "New note")!.click(); await flush(); });
+			await act(async () => { await waitFor(() => titles9().length === 3); });
+			assert.equal(titles9()[0], "Untitled", "A new note must appear at the top of the list.");
+			assert.deepEqual(h9.runtimeErrors, [], "The host reported plugin UI errors.");
+		} finally {
+			await h9.dispose();
+		}
+
 		// 8) 全程零宿主校验异常：图标按钮、徽标与树都通过宿主强校验。
 		assert.equal(alertText(), "", "The library must not report an error.");
 		assert.deepEqual(h.runtimeErrors, [], "The host reported plugin UI errors.");
@@ -908,6 +994,99 @@ reported(it, "ST-S01-08", "真实宿主界面：组织与检索", async () => {
 		assert.equal(headingItem!.querySelector(".nt-item-summary")?.textContent?.trim(), "Second line body",
 			"The list summary must not repeat the title of a note whose body starts with a Markdown heading.");
 
+		// 13) 归属栏随数据同步：移动、重命名与「数据未变不重建」。
+		const h2 = await setup({ autosaveDelayMs: 40 });
+		try {
+			const c2 = h2.container;
+			const newNote2 = findButton(c2, "New note");
+			assert.ok(newNote2, "The New note button is missing.");
+			await act(async () => { newNote2!.click(); await flush(); });
+			const area2 = c2.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
+			assert.ok(area2, "The immediate new note must open the editor.");
+			area2!.value = "Movable note";
+			area2!.dispatchEvent(new h2.dom.window.Event("input", { bubbles: true }));
+			await act(async () => { await waitFor(() => c2.querySelector(".nt-save-state")?.textContent === "Saved"); });
+
+			// 建一个文件夹，供移动与重命名用。
+			await act(async () => { findButton(c2, "New folder")!.click(); await flush(); });
+			const folderDialog2 = h2.dom.document.querySelector<HTMLElement>("[data-plugin-ui-dialog-scroll]");
+			assert.ok(folderDialog2, "The new-folder dialog did not open.");
+			folderDialog2!.querySelector<HTMLInputElement>("input")!.value = "Algebra";
+			await act(async () => { findButton(folderDialog2!, "Create")!.click(); await flush(); });
+			const folders2 = await h2.readFolders();
+			assert.equal(folders2.length, 1, "The folder must be created.");
+
+			// 移动之前的归属栏下拉：作为「重建新节点」的对照。
+			const selectBefore2 = c2.querySelector<HTMLSelectElement>(".nt-editor .nt-folder-select");
+			assert.ok(selectBefore2, "The provenance folder select is missing.");
+
+			// 经列表行菜单把当前笔记移入该文件夹。
+			const noteTrigger2 = c2.querySelector<HTMLElement>("button[aria-label='Note actions for Movable note']");
+			assert.ok(noteTrigger2, "The note row menu trigger is missing.");
+			await act(async () => { noteTrigger2!.click(); await flush(); });
+			const moveItem2 = [...h2.dom.document.querySelectorAll<HTMLElement>("[role='menuitem']")].find(node => node.textContent?.trim() === "Move to folder");
+			assert.ok(moveItem2, "The note menu is missing the move item.");
+			await act(async () => { moveItem2!.click(); await flush(); });
+			const moveDialog2 = h2.dom.document.querySelector<HTMLElement>("[data-plugin-ui-dialog-scroll]");
+			assert.ok(moveDialog2, "The move dialog did not open.");
+			const moveSelect2 = moveDialog2!.querySelector<HTMLSelectElement>("select");
+			assert.ok(moveSelect2, "The move dialog is missing the folder select.");
+			selectOption(moveSelect2!, folders2[0]!.id);
+			await act(async () => { findButton(moveDialog2!, "Move note")!.click(); await flush(); });
+			const selectAfter2 = c2.querySelector<HTMLSelectElement>(".nt-editor .nt-folder-select");
+			assert.ok(selectAfter2, "The provenance folder select is missing after the move.");
+			assert.equal(selectAfter2!.value, folders2[0]!.id, "The provenance folder select must show the new folder.");
+			assert.notEqual(selectAfter2, selectBefore2, "Moving the current note must rebuild the provenance controls.");
+			// 移动只改归属、不改内容：归属栏的更新时间必须与账本一致，不得被移动无谓前移。
+			const movedNote2 = (await h2.readNotes()).find(note => note.title === "Movable note");
+			assert.ok(movedNote2, "The moved note must still exist.");
+			assert.equal(c2.querySelector<HTMLElement>(".nt-updated")?.getAttribute("title"), new Date(movedNote2!.updated_at).toLocaleString(),
+				"The provenance bar must show the update time in sync with the ledger after the move.");
+
+			// 经文件夹行菜单重命名当前笔记所属文件夹：下拉选项文本同步。
+			const folderTrigger2 = c2.querySelector<HTMLElement>("button[aria-label='Folder actions for Algebra']");
+			assert.ok(folderTrigger2, "The folder menu trigger is missing.");
+			await act(async () => { folderTrigger2!.click(); await flush(); });
+			const renameItem2 = [...h2.dom.document.querySelectorAll<HTMLElement>("[role='menuitem']")].find(node => node.textContent?.trim() === "Rename folder");
+			assert.ok(renameItem2, "The folder menu is missing the rename item.");
+			await act(async () => { renameItem2!.click(); await flush(); });
+			const renameDialog2 = h2.dom.document.querySelector<HTMLElement>("[data-plugin-ui-dialog-scroll]");
+			assert.ok(renameDialog2, "The rename dialog did not open.");
+			renameDialog2!.querySelector<HTMLInputElement>("input")!.value = "Algebra II";
+			await act(async () => { findButton(renameDialog2!, "Save")!.click(); await flush(); });
+			const optionText2 = c2.querySelector<HTMLElement>(".nt-editor .nt-folder-select")?.querySelector(`option[value="${folders2[0]!.id}"]`)?.textContent;
+			assert.equal(optionText2, "Algebra II", "The provenance select must show the renamed folder.");
+
+			// 归属数据未变化的刷新：不得重建归属栏控件（不打断展开中的下拉）。
+			const selectStable2 = c2.querySelector<HTMLSelectElement>(".nt-editor .nt-folder-select");
+			assert.ok(selectStable2, "The provenance folder select is missing.");
+			await act(async () => {
+				await h2.handlers.get("notes.create")!({ title: "Another", body: "Another body.", source: { kind: "manual" } });
+				await flush();
+			});
+			await act(async () => { await waitFor(() => c2.querySelectorAll(".nt-item").length === 2); });
+			assert.equal(c2.querySelector<HTMLSelectElement>(".nt-editor .nt-folder-select"), selectStable2, "A refresh that does not change the ownership data must not rebuild the provenance controls.");
+			assert.deepEqual(h2.runtimeErrors, [], "The host reported plugin UI errors.");
+		} finally {
+			await h2.dispose();
+		}
+
+		// 14) 样式表静态检查：三档容器查询、列表栏两行布局与省略号规则。
+		const styles = fs.readFileSync(path.join(repositoryRoot, "plugins/notes/src/styles.css"), "utf8");
+		assert.match(styles, /container-type:\s*inline-size/, "The library root must declare an inline-size container context.");
+		assert.match(styles, /container-name:\s*nt-root/, "The library root must name its container.");
+		assert.match(styles, /@container\s+nt-root[^{]*min-width:\s*1100px/, "The wide container tier must be declared.");
+		assert.match(styles, /@container\s+nt-root[^{]*min-width:\s*760px/, "The medium container tier must be declared.");
+		assert.match(styles, /@container\s+nt-root[^{]*max-width:\s*759px/, "The narrow container tier must be declared.");
+		assert.match(styles, /minmax\(180px,\s*240px\)\s*minmax\(220px,\s*320px\)\s*minmax\(280px,\s*1fr\)/, "The wide tier must cap the three columns.");
+		assert.match(styles, /minmax\(170px,\s*0\.85fr\)\s*minmax\(200px,\s*1\.15fr\)\s*minmax\(320px,\s*2fr\)/, "The medium tier must use proportional tracks.");
+		assert.match(styles, /clamp\(210px,\s*38cqi,\s*260px\)/, "The narrow tier must fold the tree and the list into one column.");
+		assert.match(styles, /grid-row:\s*1\s*\/\s*-1/, "The narrow tier must let the editor span both rows.");
+		assert.match(styles, /\.nt-search[^{]*\{[^}]*grid-column:\s*1\s*\/\s*-1/s, "The search box must occupy the first row of the list bar alone.");
+		assert.match(styles, /\.nt-item-time[^{]*\{[^}]*text-overflow:\s*ellipsis/s, "The list time column must truncate with an ellipsis.");
+		assert.match(styles, /\.nt-tree-label[^{]*\{[^}]*text-overflow:\s*ellipsis/s, "The tree row name must truncate with an ellipsis.");
+		assert.match(styles, /\.nt-tree-row[^{]*\{[^}]*display:\s*flex/s, "The tree row must lay the name and the row menu out horizontally.");
+
 		assert.deepEqual(h.runtimeErrors, [], "The host reported plugin UI errors.");
 	} finally {
 		await h.dispose();
@@ -915,7 +1094,9 @@ reported(it, "ST-S01-08", "真实宿主界面：组织与检索", async () => {
 });
 
 reported(it, "ST-S01-09", "真实宿主界面：捕获、AI 整理与导出", async () => {
-	const h = await setup({ autosaveDelayMs: 40 });
+	// sess-1 是「仍然存在」的来源会话：Open session 必须能回跳；
+	// 其他会话 id 视为已删除，回跳必须被阻止。
+	const h = await setup({ autosaveDelayMs: 40, sessions: ["sess-1"] });
 	try {
 		const { dom, container } = h;
 		const dialogScroll = () => dom.document.querySelector<HTMLElement>("[data-plugin-ui-dialog-scroll]");
@@ -955,10 +1136,9 @@ reported(it, "ST-S01-09", "真实宿主界面：捕获、AI 整理与导出", as
 		assert.ok(meta!.querySelector("[data-plugin-ui-widget]"), "The provenance bar must use the host badge widget.");
 
 		// 3) AI 整理：加载态防重入，对照弹窗用宿主 mountMarkdown 渲染原文与整理稿。
-		const editButton = findButton(container, "Edit");
-		assert.ok(editButton, "The Edit button is missing.");
-		await act(async () => { editButton!.click(); });
-		await act(async () => { await flush(); });
+		// 笔记库默认处于编辑态：不再需要先点「Edit」。
+		assert.ok(findButton(container, "Preview"), "The library must open in edit mode, so the mode toggle reads Preview.");
+		assert.ok(container.querySelector(".nt-editor-textarea"), "The editor must open in edit mode by default.");
 		h.inference.available = true;
 		h.inference.delayMs = 200;
 		const refine = findButton(container, "Refine with AI");
@@ -1055,6 +1235,107 @@ reported(it, "ST-S01-09", "真实宿主界面：捕获、AI 整理与导出", as
 		assert.ok(quote, "The captured quote is missing from the provenance bar.");
 		assert.ok((quote!.textContent?.length ?? 0) <= 161, "The captured quote must be truncated for display.");
 		assert.equal(quote!.getAttribute("title"), longSelection, "The captured quote must keep the full text in the title attribute.");
+
+		// 8) 捕获对话框：展示来源会话与捕获时间，但不展示内部消息 id；提供两个保存入口。
+		(dom.window as unknown as { getSelection: () => { toString: () => string } }).getSelection = () => ({ toString: () => "" });
+		await act(async () => {
+			capture!.run({ surface: "session", placement: "top-bar", view: { sessionId: "sess-3", kind: "teaching", title: "Id check", transcript: [{ id: "m-42", role: "assistant", parts: [{ type: "text", text: "assistant body" }] }] } } as never);
+			await flush();
+		});
+		dialog = dialogScroll();
+		assert.ok(dialog, "The capture dialog did not open.");
+		assert.ok(!dialog!.textContent?.includes("m-42"), "The capture dialog must not show the internal message id.");
+		assert.ok(dialog!.textContent?.includes("Id check"), "The capture dialog must show the source session title.");
+		const captureButtons9 = [...dialog!.querySelectorAll("button")].map(node => node.textContent?.trim());
+		assert.ok(captureButtons9.includes("Save note"), "The capture dialog must offer the Save note button.");
+		assert.ok(captureButtons9.includes("Save & open in Notes"), "The capture dialog must offer the Save & open in Notes button.");
+		await act(async () => { findButton(dialog!, "Cancel")!.click(); await flush(); });
+
+		// 9) 「Save note」：落库、关闭对话框、留在当前会话（不跳转）。
+		const notesBefore9 = (await h.readNotes()).length;
+		const openViewBefore9 = h.navCalls.openView.length;
+		await act(async () => {
+			capture!.run({ surface: "session", placement: "top-bar", view: { sessionId: "sess-4", kind: "teaching", title: "Stay here", transcript: [{ id: "m-7", role: "assistant", parts: [{ type: "text", text: "assistant body" }] }] } } as never);
+			await flush();
+		});
+		dialog = dialogScroll();
+		assert.ok(dialog, "The capture dialog did not open.");
+		await act(async () => { findButton(dialog!, "Save note")!.click(); await flush(); });
+		assert.equal((await h.readNotes()).length, notesBefore9 + 1, "Save note must persist the captured note.");
+		assert.equal(dialogScroll(), null, "Save note must close the dialog.");
+		assert.equal(h.navCalls.openView.length, openViewBefore9, "Save note must stay in the current session.");
+
+		// 10) 「Save & open in Notes」：落库、经宿主导航打开笔记库，新笔记选中、编辑态并聚焦。
+		await act(async () => {
+			capture!.run({ surface: "session", placement: "top-bar", view: { sessionId: "sess-1", kind: "teaching", title: "Fractions lesson", transcript: [{ id: "m-8", role: "assistant", parts: [{ type: "text", text: "assistant body" }] }] } } as never);
+			await flush();
+		});
+		dialog = dialogScroll();
+		assert.ok(dialog, "The capture dialog did not open.");
+		await act(async () => { findButton(dialog!, "Save & open in Notes")!.click(); await flush(); });
+		assert.ok(h.navCalls.openView.includes("library"), "Save & open in Notes must navigate to the notes library.");
+		const selected9 = container.querySelector(".nt-item-selected")?.textContent ?? "";
+		assert.ok(selected9.includes("Fractions lesson"), "The captured note must be the selected one in the library.");
+		const area9 = container.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
+		assert.ok(area9, "The captured note must open in edit mode.");
+		assert.equal(h.dom.document.activeElement, area9, "The captured note must take the focus in the editor.");
+
+		// 11) 落库失败：对话框保留、给出错误、不跳转。
+		h.failCreate(new Error("Ledger is read-only."));
+		await act(async () => {
+			capture!.run({ surface: "session", placement: "top-bar", view: { sessionId: "sess-5", kind: "teaching", title: "Broken capture", transcript: [{ id: "m-9", role: "assistant", parts: [{ type: "text", text: "assistant body" }] }] } } as never);
+			await flush();
+		});
+		dialog = dialogScroll();
+		assert.ok(dialog, "The capture dialog did not open.");
+		await act(async () => { findButton(dialog!, "Save & open in Notes")!.click(); await flush(); });
+		assert.ok(dialogScroll(), "The capture dialog must stay open when the write fails.");
+		assert.ok(dialogScroll()?.querySelector("[role='alert']")?.textContent?.trim(), "The capture dialog must show the write failure.");
+		assert.equal(h.navCalls.openView.length, openViewBefore9 + 1, "A failed capture must not navigate.");
+		h.failCreate(null);
+		await act(async () => { findButton(dialogScroll()!, "Cancel")!.click(); await flush(); });
+
+		// 12) 「Open session」：手工笔记没有该按钮；会话来源笔记先 flush 草稿再跳转；
+		//     来源会话已删除或草稿落库失败时不跳转，并在编辑区给出提示。
+		assert.ok(findButton(container, "Open session"), "A session-sourced note must offer the Open session button.");
+		const areaOpen9 = container.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
+		assert.ok(areaOpen9, "The editor is missing.");
+		areaOpen9!.value = "Draft before jumping back.";
+		areaOpen9!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+		await act(async () => { await flush(); });
+		await act(async () => { findButton(container, "Open session")!.click(); await flush(); });
+		assert.ok(h.navCalls.openSession.includes("sess-1"), "Open session must navigate to the source session.");
+		const jumped9 = await h.readNotes();
+		assert.ok(jumped9.some(note => note.body === "Draft before jumping back."), "Open session must flush the draft before navigating.");
+
+		// 手工笔记没有「Open session」按钮。
+		await act(async () => { findButton(container, "New note")!.click(); await flush(); });
+		assert.equal(findButton(container, "Open session"), undefined, "A manual note must not offer the Open session button.");
+
+		// 来源会话已删除：不跳转，编辑区给出提示。
+		await act(async () => {
+			capture!.run({ surface: "session", placement: "top-bar", view: { sessionId: "sess-gone", kind: "teaching", title: "Gone session", transcript: [{ id: "m-10", role: "assistant", parts: [{ type: "text", text: "assistant body" }] }] } } as never);
+			await flush();
+		});
+		dialog = dialogScroll();
+		assert.ok(dialog, "The capture dialog did not open.");
+		await act(async () => { findButton(dialog!, "Save note")!.click(); await flush(); });
+		const openSessionBefore9 = h.navCalls.openSession.length;
+		await act(async () => { findButton(container, "Open session")!.click(); await flush(); });
+		assert.equal(h.navCalls.openSession.length, openSessionBefore9, "A missing source session must not navigate.");
+		assert.ok(container.querySelector(".nt-editor-error[role='alert']")?.textContent?.trim(), "The editor must report the missing source session.");
+
+		// 草稿落库失败：不跳转，编辑区保留失败提示。
+		const areaFail9 = container.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
+		assert.ok(areaFail9, "The editor is missing.");
+		areaFail9!.value = "Unsavable draft.";
+		areaFail9!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+		h.failUpdate(new Error("Ledger is read-only."));
+		const openSessionBefore9b = h.navCalls.openSession.length;
+		await act(async () => { findButton(container, "Open session")!.click(); await flush(); });
+		assert.equal(h.navCalls.openSession.length, openSessionBefore9b, "A failed draft save must not navigate.");
+		assert.ok(container.querySelector(".nt-editor-error[role='alert']")?.textContent?.includes("Ledger is read-only."), "The editor must report the failed save.");
+		h.failUpdate(null);
 
 		assert.deepEqual(h.runtimeErrors, [], "The host reported plugin UI errors.");
 	} finally {
