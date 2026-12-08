@@ -1,61 +1,78 @@
-## S01 笔记插件（notes）功能规格（新文件，整文档）
-
-### S01 笔记插件（notes）功能规格
+## S01 笔记插件（notes）功能规格
 
 > 模块：core ｜ 场景：S01 笔记捕获与整理 ｜ 需求追溯：`core-01-requirements.md` S01-AC-01 ~ S01-AC-07
 > 交付形态：可选本地插件 `plugins/notes/`（插件 API v1），默认禁用。
 
-#### 一、功能定位与边界
+### 一、功能定位与边界
 
 `notes` 插件为 LearnHarness 补齐「捕获 → 组织 → AI 整理」的笔记闭环。全部能力经插件 API v1 交付，不修改宿主源码：
 
 | 能力 | 契约 API | 需求追溯 |
 | --- | --- | --- |
-| 笔记库视图 | `registerView` + `ctx.ui`（`mountTree`/`mountComposer`/`mountMarkdown`/`openDialog`/`mountButton`） | S01-AC-06 |
+| 笔记库视图 | `registerView` + 插件自有 `<textarea>` 编辑器 + `ctx.ui`（`mountTree`/`mountMarkdown`/`mountButton`/`mountBadge`/`openDialog`/`openMenu`） | S01-AC-06 |
 | 多入口捕获 | Actions（`top-bar` sessions / `sidebar` / `keyboard`）+ `context.view` 冻结快照 | S01-AC-01 |
 | agent 代记 | `registerTools`（`save_note`）+ `registerInstructions` | S01-AC-02 |
 | 单次 AI 整理 | `ctx.inference`（复用宿主模型准入与用量记账） | S01-AC-03/04 |
-| 持久化 | `ctx.handle` 私有 RPC + `ctx.dataDirectory` 原子写 | S01-AC-07 |
+| 持久化与宿主生命周期 | `ctx.handle` 私有 RPC + `ctx.dataDirectory` 原子写 + `ctx.events` 刷新通知 + 标准 `activate(ctx)` 清理契约 | S01-AC-05/07 |
+
+编辑器选型说明：宿主 `ctx.ui.mountComposer` 遵循聊天输入约定（Enter 即发送、仅 Shift+Enter 换行），不适合长文 Markdown 笔记撰写；因此编辑区采用插件自有受控多行 `<textarea class="nt-editor-textarea">`，预览态仍使用宿主 `mountMarkdown`。
 
 边界（对齐需求文档 §5.3）：不写核心学习数据；对会话/图谱仅 `ctx.learning` 只读；无 managed agent、无 worker、无富文本、无自动进图谱。
 
-#### 二、笔记库视图
+### 二、笔记库视图
 
-主内容区专有视图（`registerView`），布局三区：
+主内容区专有视图（`registerView`），三区布局，遵循**重绘隔离与严格资源清理**：后台刷新不得重建正在编辑的输入控件或打断焦点/光标，树与列表重绘前必须释放上一轮挂载的所有 `ctx.ui` widgets 并中止对应子 `AbortController`。
 
-1. **左：文件夹树**——`ctx.ui.mountTree` 受控树，数据源 `folders.json`；支持新建/重命名/删除文件夹与笔记归入（拖拽或右键菜单 `openMenu`）。
-2. **中：笔记列表**——当前文件夹（或全部）笔记条目：标题、摘要首行、更新时间、来源徽标（manual / session / agent）；按 `updated_at` 倒序；顶部新建按钮（`mountButton`）。
-3. **右：编辑/预览**——选中笔记的编辑态与预览态切换；编辑用 `mountComposer`（多行 Markdown 源码），预览用 `mountMarkdown`；工具条含「AI 整理」「导出 md」「删除」。
+1. **左：文件夹树**——`ctx.ui.mountTree` 受控树，数据源 `folders.json`：
+   - 顶部提供「All notes」入口与新建文件夹按钮（`mountButton`）；新建文件夹对话框支持选择父文件夹以组织多级层级；
+   - 每个文件夹行的计数列展示该文件夹及其全部子孙文件夹下的真实笔记总数；
+   - 仅当文件夹拥有子文件夹（`children.length > 0`）时渲染展开箭头（`disclosure`）；
+   - 文件夹行菜单触发按钮使用内联 SVG 图标并配语义化无障碍 `label`（符合宿主 `validateButton` 强校验）；行菜单（`openMenu`）提供「New subfolder」「Rename」「Delete」；对话框生命周期绑定视图级 `signal`，防止重绘提前销毁对话框；
+   - 删除文件夹不删除其内笔记，笔记内容完整保留并归入未归类（`folder_id: null`）。
+2. **中：笔记列表**——按 `updated_at` 倒序展示「All notes」或当前选中文件夹（含其全部子孙文件夹）内的笔记：
+   - 顶部提供「New note」按钮（`mountButton`，点击立即创建一条归入当前选中文件夹的新笔记并聚焦编辑区，无需先填表单弹窗）、轻量本地搜索框（按标题、正文、来源会话标题不区分大小写匹配）以及来源筛选器（`All` / `Session` / `Agent` / `Manual`）；
+   - 条目展示标题、摘要首行、更新时间、来源徽标（`mountBadge`：`manual` / `session` / `agent`）与行菜单按钮（内联 SVG 图标 + 语义化 `label`，菜单含重命名、移动至文件夹、删除）；
+   - 每次列表重绘前显式 `dispose()` 上一轮挂载的 `mountBadge`/`mountButton` 并中止子 `AbortController`，避免 portal 泄漏；
+   - 区分两种空态：笔记库无笔记时展示新建引导；搜索或筛选无匹配时展示「无匹配结果」与一键清空筛选按钮。
+3. **右：编辑与预览区**——当前选中笔记的撰写、阅读、溯源与操作区：
+   - 顶部操作条包含可编辑标题输入框、保存状态标签（`Unsaved` / `Saving…` / `Saved`）、即时保存按钮（「Save」）、编辑/预览切换、「Refine」「Export .md」「Delete」；
+   - 标题下方展示清晰溯源与归属栏：来源徽标、来源会话标题（`session` / `agent` 来源时）、所属文件夹下拉选择器（选中即保存归属）、更新时间，以及捕获引文摘录（`captured_text` 存在时）；
+   - **编辑态**使用插件自有 `<textarea class="nt-editor-textarea">` 多行 Markdown 源码编辑器：
+     - Enter 正常换行；支持 `Ctrl/Cmd+S` 即时保存；
+     - 自动保存：输入停顿约 2 秒（测试可通过 `activate(ctx, { autosaveDelayMs })` 注入时长，默认 `2000`）自动落库；切换笔记、切换预览、触发 AI 整理/导出或卸载视图前自动 flush 未保存改动；
+     - 保存失败时不得丢弃当前编辑内容，保持未保存状态并在编辑区顶部展示 `role="alert"` 内联错误提示；
+     - 默认标题自动补全：当已落库标题为默认占位（`Untitled`）且用户未主动改写标题框时，保存时取正文首个非空行（去除前导 `#` 与空白，截断至 200 字符）作为标题；
+   - **预览态**使用宿主 `mountMarkdown` 渲染完整 Markdown；
+   - **重绘隔离**：收到 `notes-changed` 等后台通知刷新数据时，若当前选中笔记仍存在且编辑器已挂载，仅刷新左侧树与中间列表，不重建 `<textarea>`，不丢失焦点、选区或未保存草稿。
 
-空态：无笔记时显示引导文案与「从当前会话捕获」快捷动作（在会话上下文中可用时）。
-
-#### 三、多入口捕获
+### 三、多入口捕获
 
 | 入口 | Placement | 行为 |
 | --- | --- | --- |
-| 会话顶栏「存笔记」 | `top-bar`（`sessions: ["teaching","practice"]`） | 读取 `context.view` 冻结快照 → 打开捕获对话框（`openDialog`）：标题输入 + 摘录编辑（预填最近可见课程文本/选中文本，学习者可改）+ 溯源展示（会话标题、消息 id、时间）→ 确认落库 |
-| 侧栏「笔记」 | `sidebar` | 打开笔记库视图 |
-| 快捷键 | `keyboard`（session / app） | 会话内等同顶栏「存笔记」；笔记库视图内等同新建笔记 |
+| 会话顶栏「Save note」 | `top-bar`（`sessions: ["teaching","practice"]`） | 读取 `context.view` 冻结快照 → 打开捕获对话框（`openDialog`）：优先取页面非空选中文本（`window.getSelection`）为默认摘录，否则回退最近一条助手消息正文（无助手消息时摘录为空、`message_id` 为空串、会话标题回退 `Untitled session`，不报错）；默认标题取选中文本首行，无选中文本时取会话标题（截断至 200 字符）；支持选择目标文件夹；展示溯源信息 → 确认落库并广播 `notes-changed` |
+| 侧栏「Notes」 | `sidebar` | 打开笔记库视图（不绑定笔记库内新建快捷键） |
+| 快捷键 | `keyboard`（分动作绑定） | 拆分为两个独立动作：`capture-note`（默认 `mod+shift+s`，`scope: { sessions: ["teaching","practice"] }`）在会话内等同顶栏「Save note」；`new-note`（默认 `mod+shift+n`，`scope: { views: ["library"] }`）在笔记库视图内立即新建笔记并聚焦编辑区 |
 
 溯源数据结构（S01-AC-01）：`source: { kind: "session", session_id, message_id, session_title, captured_text }`；手工新建为 `source: { kind: "manual" }`。**无跳转**（宿主无导航 API）：溯源以文本引用呈现，学习者经宿主侧栏按会话标题找回。
 
-#### 四、agent 代记（save_note 工具）
+### 四、agent 代记（save_note 工具）
 
 - `registerTools` 向 teacher 与 practice agent 注册 `save_note` 工具；`registerInstructions` 追加简短使用守则。
-- **工具签名**：`save_note(title, body, captured_text?)`——`title` 非空 ≤200 字符；`body` Markdown 非空 ≤50,000 字符；可选 `captured_text` 为代记的原文引文。
-- **执行**：工具 handler 经后端 `ctx.handle("notes.create")` 落库，`source.kind = "agent"`，溯源记当前会话（sessionId 由 agent 上下文注入，不由模型申报）。
+- **工具契约与签名**：声明遵循宿主工具装配契约（含必填 `label: "Save note"`、非空 `description` 与合法 JSON Schema）；参数 `save_note(title, body, captured_text?)`——`title` 非空 ≤200 字符；`body` Markdown 非空 ≤50,000 字符；可选 `captured_text` 为代记的原文引文。
+- **执行**：工具 handler 经后端落库，`source.kind = "agent"`，溯源记当前会话（`session_id` 由 agent 上下文 `chatId` 注入，不由模型申报），写成功后通过 `ctx.events.emit("notes-changed", ...)` 通知已打开的笔记库视图刷新。
 - **指令措辞约束**（避免干扰教学主路径）：守则明确「仅在学习者明确要求记录时调用；一次至多一条；不得以记笔记替代教学回应」。工具返回确认文本（标题 + 落库时间），在会话消息中可见（S01-AC-02）。
 - 参数校验失败返回模型可纠正的错误信息（遵循宿主「argument healing 先于语义校验」惯例）；落库失败如实报错，不伪造成功。
 
-#### 五、单次 AI 整理
+### 五、单次 AI 整理
 
-- 入口：编辑/预览工具条「AI 整理」按钮。
-- 流程：`ctx.inference` 单次调用（模型/思考级别沿用宿主目录与用户配置，无 fallback），prompt = 整理守则 + 笔记当前正文；流式或一次性返回整理后 Markdown。
-- **应用是两步确认**（S01-AC-03）：结果先在 `openDialog` 中预览（原文/整理后对照），学习者点「应用」才替换正文并更新 `updated_at`；「取消」则原内容不变。
-- **模型不可用**（S01-AC-04）：准入失败（未配置/链路空）时按钮反馈诚实错误文案，不发请求、不改内容、不静默降级。
+- 入口：笔记编辑/预览区工具条「Refine」按钮；点击前自动 flush 未保存改动。
+- 加载与防重入：请求发出期间按钮切换为加载态（「Refining…」并禁用）防止重复触发。
+- 模型选择与准入：`ctx.inference` 单次调用，严格校验宿主 `catalog()`——目标槽位存在、模型存在于 `models`、对应 provider `keyPresent` 不为 `false`、思考级别在 `supportedLevels` 内；用户消息携带毫秒级 `timestamp`；无静默降级。
+- **应用是两步确认**（S01-AC-03）：结果先在 `openDialog` 中使用宿主 `mountMarkdown` 对照预览「Original」与「Refined」；学习者点击「Apply」才替换正文、更新 `updated_at` 并同步刷新编辑区草稿与 `Saved` 状态；点击「Cancel」或关闭对话框则原内容不变。
+- **模型不可用**（S01-AC-04）：准入失败时在视图内联展示诚实错误文案（`role="alert"`），不发推理请求、不改内容、不静默降级。
 - 用量经宿主记账（`ctx.inference` 语义），在会话统计口径外按插件推理归属。
 
-#### 六、数据模型与持久化
+### 六、数据模型、后端契约与持久化
 
 ```
 plugins/notes/data/notes.jsonl     # 追加式账本：一行一 note JSON；读时按 id 合并取最新（仿宿主 graph 账本惯例）
@@ -63,10 +80,11 @@ plugins/notes/data/folders.json    # 文件夹层级 { folders: [{id, name, pare
 ```
 
 - `note := { id(nanoid), title, body(markdown), created_at, updated_at, folder_id|null, tags[](v1 保留字段，UI 不暴露), source }`
-- 全部写操作经后端 `ctx.handle` 串行执行 + 临时文件改名原子写（S01-AC-07）；`ctx.signal` 中止协作检查在每步 await 后执行。
-- 坏行跳过（读侧容错，同宿主 JSONL 惯例）；删除为追加 tombstone 行（`{id, deleted:true}`），读时过滤。
-- **导出 md**：单条笔记导出为 `<title>.md`，头部 frontmatter 携带 `source`（会话标题/消息 id/时间）与导出时间；导出文件经宿主图谱 Extract files 导入即进提取管线（复用链路，零新代码）。
+- **后端激活契约**：`backend.cjs` 导出的 `activate(ctx)` 严格遵守宿主 `PluginBackendModule.activate` 契约，不返回普通对象（返回 `undefined` 或清理函数；内部实例可经 `createBackend(ctx)` 导出供单元测试使用）；构建产物 `dist/backend.cjs` 随同依赖 `dist/store.cjs` 可被宿主 `scripts/plugin-loader.cjs` 直接加载。
+- 全部写操作经后端 `ctx.handle` 串行执行 + 同目录临时文件 `fsync` + `rename` 原子写（S01-AC-07），写后通过合法事件 topic（`notes-changed`）广播刷新；`ctx.signal` 中止协作检查在每步 await 后执行。
+- 坏行跳过（读侧容错，同宿主 JSONL 惯例）；悬空 `folder_id` 归一化为 `null`；删除为追加 tombstone 行（`{id, deleted:true}`），读时过滤。
+- **导出 md**：单条笔记导出为 `data/exports/<fileName>.md`，头部 frontmatter 携带 `source`（会话标题/消息 id/时间）与 `exported_at` + 原文正文；导出对话框展示完整落盘路径（`exported.path`）、提供浏览器一键触发 `.md` 文件下载（支持 `URL.createObjectURL` 时生效，无该能力的环境安全降级），并给出宿主图谱导入引导（「Graph → Extract files…」），复用既有提取链路、零宿主改动。
 
-#### 七、禁用语义
+### 七、禁用语义
 
-插件默认禁用；启用/禁用经 Settings → 插件管理。禁用时（S01-AC-05）：全部 actions 注销、视图不可达、`save_note` 工具与指令随激活周期移除（遵循宿主「disable is cooperative、重启中断未完工作」语义）；`data/` 数据保留（可手动清理），重新启用后完整恢复。
+插件默认禁用；启用/禁用经 Settings → 插件管理。禁用时（S01-AC-05）：全部 actions 注销、视图不可达、`save_note` 工具与指令随激活周期移除，视图级 widgets、子 `AbortController` 与待触发自动保存定时器全部随 `signal` 中止清理（遵循宿主「disable is cooperative、重启中断未完工作」语义）；`data/` 数据保留（可手动清理），重新启用后完整恢复。

@@ -12,6 +12,10 @@
       "ST-S01-03",
       "ST-S01-04",
       "ST-S01-05",
+      "ST-S01-06",
+      "ST-S01-07",
+      "ST-S01-08",
+      "ST-S01-09",
       "UT-S01-01",
       "UT-S01-02",
       "UT-S01-03",
@@ -22,21 +26,23 @@
       "UT-S01-08",
       "UT-S01-09",
       "UT-S01-10",
-      "UT-S01-11"
+      "UT-S01-11",
+      "UT-S01-12"
     ],
     "removed_test_ids": [],
     "targets": [
       {
         "target_path": "logos/resources/test/core-S01-test-cases.md",
         "before_sha256": null,
-        "after_sha256": "9ccfc89688fb36b1e773a2a7523b924072141cbc449d28c9b68032b3c8d58733"
+        "after_sha256": "bf6cdd585ca474d7ca7a67fa30ebe6d34b96f1ca6e4be3d164965ac501251cb6"
       }
     ],
-    "sha256": "sha256:2de112b7bad9b91c8bae6433f266457877842f802e9fd6e67d98f598125d0d22"
+    "sha256": "sha256:8f58cfe7d1717d688dcb50964a8faff56c99790e6c3c5b5af513893bbc0869e9"
   },
   "merge_baseline": {
     "schema": "openlogos/merge-baseline@1",
-    "delta_digest": "sha256:70cbc3cfee86f3c955193b7cd1b8108b39611896adb0632e4d486a11c8cbff96",
+    "delta_digest": "sha256:4e1642b2a11d348cbf4827dcb9a60169d22f71085639c893340fe96619383df2",
+    "prototypes": [],
     "targets": [
       {
         "path": "logos/resources/prd/1-product-requirements/core-01-requirements.md",
@@ -48,16 +54,29 @@
         "path": "logos/resources/prd/2-product-design/1-feature-specs/core-S01-notes.md",
         "mode": "CREATE",
         "before": null,
-        "after_sha256": "7fbec5f6fae7821ea78a0b9909ba6677f9e19d4b7e63a20b53c80e71e8ca745f"
+        "after_sha256": "24c8f571f7b5bcdd88858d29318eb8074b738b0bb691f43dfc37455533502706"
       },
       {
         "path": "logos/resources/test/core-S01-test-cases.md",
         "mode": "CREATE",
         "before": null,
-        "after_sha256": "9ccfc89688fb36b1e773a2a7523b924072141cbc449d28c9b68032b3c8d58733"
+        "after_sha256": "bf6cdd585ca474d7ca7a67fa30ebe6d34b96f1ca6e4be3d164965ac501251cb6"
       }
-    ],
-    "prototypes": []
+    ]
   },
-  "amendments": []
+  "amendments": [
+    {
+      "amended_at": "2026-12-08T18:01:54.919Z",
+      "previous_delta_digest": "sha256:70cbc3cfee86f3c955193b7cd1b8108b39611896adb0632e4d486a11c8cbff96",
+      "delta_digest": "sha256:4e1642b2a11d348cbf4827dcb9a60169d22f71085639c893340fe96619383df2",
+      "targets_recomposed": [
+        "logos/resources/prd/1-product-requirements/core-01-requirements.md",
+        "logos/resources/prd/2-product-design/1-feature-specs/core-S01-notes.md",
+        "logos/resources/test/core-S01-test-cases.md"
+      ],
+      "targets_added": [],
+      "targets_restored": [],
+      "invalidated_markers": []
+    }
+  ]
 }

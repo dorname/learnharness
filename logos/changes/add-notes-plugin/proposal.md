@@ -14,7 +14,7 @@
   1. **笔记导入**（`app/api/graph/import/route.ts` + `components/notes-import.tsx`）：只把外部文件送进提取管线，无创建/编辑/组织能力——不满足，但反向通路（笔记导出 md → Extract files 进图谱）可零成本复用；
   2. **思考字段**（会话 `ChatRecord`）：随答题提交的自由文本，无可检索的组织形态、无 AI 整理入口——不满足；
   3. **drawing-pad 插件**（`plugins/drawing-pad/`）：证明「插件自持数据 + 自有视图」路径可行——复用其模式，不复制其代码；
-  4. **宿主受控组件**（`src/core/plugin-ui.ts` 的 15 个 `ctx.ui` 方法：`mountComposer`/`mountTree`/`mountMarkdown`/`openDialog` 等）：编辑/树/预览/对话框全部现成——直接复用，不新建 UI 机制。
+  4. **宿主受控组件**（`src/core/plugin-ui.ts` 的 `ctx.ui` 方法：`mountTree`/`mountMarkdown`/`mountButton`/`mountBadge`/`openDialog`/`openMenu`）：树/预览/按钮/菜单/对话框全部现成——直接复用，不新建 UI 机制；多行 Markdown 编辑采用插件自有 `<textarea>`（因宿主 `mountComposer` 为聊天 Enter 发送模型，不适合长文笔记撰写）。
 - 为什么不能更小：
   - 只做会话捕获、不做独立笔记库：捕获的内容无处管理与检索，是半成品；
   - 砍掉 AI 整理：「捕获→沉淀→整理」是本插件相对系统记事本的核心差异化，砍掉则价值不成立（用户已拍板 v1 即含）；
@@ -37,7 +37,7 @@
 - 影响的 DB 表：无（插件数据为本地 JSON/JSONL 纯文件，无数据库；`skip_phases` 含 database）
 - 影响的编排测试：无（`skip_phases` 含 scenario）
 - 影响的测试用例：CREATE `logos/resources/test/core-S01-test-cases.md`（UT-S01-xx / ST-S01-xx）
-- 影响的代码：`plugins/notes/`（manifest.json、main.js、backend.cjs、styles.css、tests/）；`core-plugins.json`（若纳入核心插件分发则登记 id）
+- 影响的代码：`plugins/notes/`（manifest.json、main.js、backend.cjs、store.cjs、styles.css、tests/）；`core-plugins.json`（若纳入核心插件分发则登记 id）；根 `tests/notes-plugin.test.ts` 与 `tests/notes-plugin-ui.test.tsx`（真实宿主后端与真实 `PluginUiHost` 集成测试）
 
 ## 部署影响
 - 是否需要部署：否
@@ -52,7 +52,7 @@
 ```yaml
 ui_impact: false            # 判定依据：logos-project.yaml 模块未登记 product_type（非 GUI 枚举），判定层按非 GUI 处理、不产出 ui-ux-pro-max 原型。如实披露：插件自身含新视图界面（registerView 自绘，不修改宿主既有页面结构）
 design_system_mode: fallback   # generated | fallback（fallback 时须填 design_system_fallback_reason）
-design_system_fallback_reason: "product_type 未登记，本次不产出设计系统原型；插件界面复用宿主受控组件（mountComposer/mountTree/mountMarkdown）的既有视觉体系"
+design_system_fallback_reason: "product_type 未登记，本次不产出设计系统原型；插件界面复用宿主受控组件（mountTree/mountMarkdown/mountButton/mountBadge/openDialog/openMenu）的既有视觉体系，编辑区采用插件自有受控 textarea"
 pages: []                   # 每项 {id, prototype: core-NN-<slug>.html, description}
 ```
 
@@ -102,7 +102,7 @@ defaults:
 ```
 
 ## 变更概述
-新增 `notes` 可选插件（默认禁用），为 LearnHarness 补齐「捕获→组织→AI 整理」的笔记能力。v1 交付四项能力：①**笔记库视图**（`registerView` 主内容区视图：文件夹树 + Markdown 编辑/预览，复用宿主 `mountTree`/`mountComposer`/`mountMarkdown` 受控组件）；②**多入口捕获**（教学/练习会话顶栏「存笔记」动作读取 `context.view` 冻结快照摘录、侧栏按钮新建、键盘快捷键）；③**agent 代记**（`registerTools` 给 teacher/practice 追加 `save_note` 工具，学习者可自然语言让 agent 代记）；④**单次 AI 整理**（`ctx.inference` 调已配置模型对单条笔记摘要/结构化，结果经 `openDialog` 确认后应用）。
+新增 `notes` 可选插件（默认禁用），为 LearnHarness 补齐「捕获→组织→AI 整理」的笔记能力。v1 交付四项能力：①**笔记库视图**（`registerView` 主内容区视图：文件夹树 + 插件自有 `<textarea>` 多行 Markdown 编辑与自动保存 + `mountMarkdown` 预览，复用宿主 `mountTree`/`mountMarkdown`/`mountButton`/`mountBadge`/`openDialog`/`openMenu` 受控组件）；②**多入口捕获**（教学/练习会话顶栏「Save note」动作读取 `context.view` 冻结快照与页面选区摘录、侧栏入口、独立快捷键 `mod+shift+s` 捕获 / `mod+shift+n` 库内新建）；③**agent 代记**（`registerTools` 给 teacher/practice 追加 `save_note` 工具，学习者可自然语言让 agent 代记）；④**单次 AI 整理**（`ctx.inference` 调已配置模型对单条笔记摘要/结构化，结果经 `openDialog` + `mountMarkdown` 对照确认后应用）。
 
 数据层为插件自有本地文件（`plugins/notes/data/notes.jsonl` 追加账本 + `folders.json`，经 `ctx.handle` 私有 RPC + 原子写）；对既有学习数据仅经 `ctx.learning` 只读。捕获自动记录溯源（来源会话标题 + 消息 id + 引文，文本引用形态——宿主无导航 API）。
 
