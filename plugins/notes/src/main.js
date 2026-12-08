@@ -67,19 +67,27 @@ function selectionText() {
   }
 }
 
+// 去除行首的 Markdown 标题标记（#~###### 且其后是空白或行尾）并去首尾空白。
+// '# Title' → 'Title'，'#123' 保持原样；标题解析与摘要去重共用同一口径。
+function stripHeadingMarker(line) {
+  return String(line ?? '').replace(/^#{1,6}(?=\s|$)/, '').trim();
+}
+
 // 正文首个非空行：只去除行首的 Markdown 标题标记（#~###### 且其后是空白或行尾），
 // '# Title' → 'Title'，'#123' 保持原样；长度不超过标题上限。
 function firstLineTitle(body) {
   const line = String(body ?? '').split('\n').map(item => item.trim()).find(item => item.length) ?? '';
-  return line.replace(/^#{1,6}(?=\s|$)/, '').trim().slice(0, TITLE_LIMIT);
+  return stripHeadingMarker(line).slice(0, TITLE_LIMIT);
 }
 
-// 列表摘要：正文首个非空行；该行与标题相同时取下一个非空行，避免重复。
-// 正文只有与标题相同的一行时没有摘要（宁可空着也不重复标题）。
+// 列表摘要：正文首个非空行；该行去除行首 Markdown 标题标记并去首尾空白后与标题相同时，
+// 取下一个非空行，避免重复（默认标题由 '# 标题' 自动补全而来时摘要不得再重复该行）。
+// 摘要显示的仍是该行原文（不剥标记、不截断）；
+// 正文所有非空行去标记后都与标题相同时摘要为空串（宁可空着也不重复标题）。
 function summaryOf(note) {
   const lines = String(note.body ?? '').split('\n').map(line => line.trim()).filter(Boolean);
   const title = String(note.title ?? '').trim();
-  const index = lines.findIndex(line => line !== title);
+  const index = lines.findIndex(line => stripHeadingMarker(line) !== title);
   return index === -1 ? '' : lines[index];
 }
 

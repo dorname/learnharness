@@ -504,7 +504,7 @@ reported(it, "ST-S01-07", "真实宿主界面：撰写与保存", async () => {
 			titleInput5!.dispatchEvent(new h5.dom.window.Event("input", { bubbles: true }));
 			await act(async () => { findButton(c5, "Save")!.click(); await flush(); });
 			assert.equal(c5.querySelector(".nt-save-state")?.textContent, "Saved", "The save must end in the saved state.");
-			let notes5 = await h5.readNotes();
+			const notes5 = await h5.readNotes();
 			assert.equal(notes5[0]!.title, "Fractions", "The title must be trimmed before it reaches the ledger.");
 			const calls5 = h5.updateCalls();
 			// 继续停顿：归一后的标题不再算作改动，不得产生冗余保存。
@@ -523,28 +523,6 @@ reported(it, "ST-S01-07", "真实宿主界面：撰写与保存", async () => {
 			assert.ok(row5, "The note row is missing.");
 			await act(async () => { row5!.click(); await flush(); });
 			assert.equal(h5.dom.document.activeElement, c5.querySelector(".nt-editor-textarea"), "Selecting a note must move the focus into the editor.");
-
-			// 标题框里按 Ctrl+S：必须被拦截并落库。
-			const titleInput6 = c5.querySelector<HTMLInputElement>(".nt-title");
-			assert.ok(titleInput6, "The editor title input is missing.");
-			titleInput6!.value = "Fractions";
-			titleInput6!.dispatchEvent(new h5.dom.window.Event("input", { bubbles: true }));
-			const titleShortcut = keyEvent(h5.dom.window, { key: "s", ctrlKey: true });
-			titleInput6!.dispatchEvent(titleShortcut);
-			assert.equal(titleShortcut.defaultPrevented, true, "Ctrl+S in the title input must be intercepted.");
-			await act(async () => { await flush(); });
-			notes5 = await h5.readNotes();
-			assert.equal(notes5.find(note => note.title === "Fractions")?.body, "body for title", "Ctrl+S in the title input must save the draft.");
-
-			// 预览态下按 Ctrl+S：同样被拦截。
-			await act(async () => { findButton(c5, "Preview")!.click(); await flush(); });
-			const previewNode = c5.querySelector<HTMLElement>(".nt-editor .nt-pane [data-plugin-ui-widget]");
-			assert.ok(previewNode, "The preview widget is missing.");
-			const previewShortcut = keyEvent(h5.dom.window, { key: "s", ctrlKey: true });
-			previewNode!.dispatchEvent(previewShortcut);
-			assert.equal(previewShortcut.defaultPrevented, true, "Ctrl+S in the preview mode must be intercepted.");
-			await act(async () => { await flush(); });
-			assert.deepEqual(h5.runtimeErrors, [], "The host reported plugin UI errors.");
 		} finally {
 			await h5.dispose();
 		}
@@ -565,6 +543,64 @@ reported(it, "ST-S01-07", "真实宿主界面：撰写与保存", async () => {
 			assert.deepEqual(h6.runtimeErrors, [], "The host reported plugin UI errors.");
 		} finally {
 			await h6.dispose();
+		}
+
+		// 14) Ctrl+S 必须真正触发保存：按键前账本仍是旧值，按键后才变成新值。
+		// 自动保存时长拉到 60000ms，确保「按键前的旧值」不会被防抖兜底提前落库。
+		const h7 = await setup({ autosaveDelayMs: 60000 });
+		try {
+			const c7 = h7.container;
+			const newBtn7 = findButton(c7, "New note");
+			assert.ok(newBtn7, "The New note button is missing.");
+			await act(async () => { newBtn7!.click(); await flush(); });
+			const area7 = c7.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
+			assert.ok(area7, "The immediate new note must open the editor.");
+			area7!.value = "shortcut body";
+			area7!.dispatchEvent(new h7.dom.window.Event("input", { bubbles: true }));
+			await act(async () => { findButton(c7, "Save")!.click(); await flush(); });
+			let notes7 = await h7.readNotes();
+			assert.equal(notes7.length, 1, "The note must be persisted before the shortcut checks.");
+			assert.equal(notes7[0]!.title, "shortcut body", "The default title must be completed from the body.");
+			assert.equal(notes7[0]!.body, "shortcut body", "The body must be persisted before the shortcut checks.");
+
+			// 14a) 标题框里按 Ctrl+S：按键前账本仍是旧标题，按键后才是新标题。
+			const title7 = c7.querySelector<HTMLInputElement>(".nt-title");
+			assert.ok(title7, "The editor title input is missing.");
+			title7!.value = "Shortcut title";
+			title7!.dispatchEvent(new h7.dom.window.Event("input", { bubbles: true }));
+			await act(async () => { await flush(); });
+			notes7 = await h7.readNotes();
+			assert.equal(notes7[0]!.title, "shortcut body", "The typed title must not reach the ledger before the shortcut.");
+			assert.equal(c7.querySelector(".nt-save-state")?.textContent, "Unsaved", "The typed title must mark the note as unsaved.");
+			const titleShortcut = keyEvent(h7.dom.window, { key: "s", ctrlKey: true });
+			title7!.dispatchEvent(titleShortcut);
+			assert.equal(titleShortcut.defaultPrevented, true, "Ctrl+S in the title input must be intercepted.");
+			await act(async () => { await waitFor(() => c7.querySelector(".nt-save-state")?.textContent === "Saved"); });
+			assert.equal(c7.querySelector(".nt-save-state")?.textContent, "Saved", "The shortcut save must end in the saved state.");
+			notes7 = await h7.readNotes();
+			assert.equal(notes7[0]!.title, "Shortcut title", "Ctrl+S in the title input must persist the typed title.");
+			assert.equal(notes7[0]!.body, "shortcut body", "Ctrl+S in the title input must keep the body in the ledger.");
+
+			// 14b) 预览态里按 Ctrl+S：切换本身先 flush，按键前账本仍是旧标题，按键后才是新标题。
+			await act(async () => { findButton(c7, "Preview")!.click(); await flush(); });
+			const previewNode = c7.querySelector<HTMLElement>(".nt-editor .nt-pane [data-plugin-ui-widget]");
+			assert.ok(previewNode, "The preview widget is missing.");
+			const title8 = c7.querySelector<HTMLInputElement>(".nt-title");
+			assert.ok(title8, "The editor title input is missing.");
+			title8!.value = "Preview title";
+			title8!.dispatchEvent(new h7.dom.window.Event("input", { bubbles: true }));
+			await act(async () => { await flush(); });
+			notes7 = await h7.readNotes();
+			assert.equal(notes7[0]!.title, "Shortcut title", "The typed title must not reach the ledger before the preview shortcut.");
+			const previewShortcut = keyEvent(h7.dom.window, { key: "s", ctrlKey: true });
+			previewNode!.dispatchEvent(previewShortcut);
+			assert.equal(previewShortcut.defaultPrevented, true, "Ctrl+S in the preview mode must be intercepted.");
+			await act(async () => { await waitFor(() => c7.querySelector(".nt-save-state")?.textContent === "Saved"); });
+			notes7 = await h7.readNotes();
+			assert.equal(notes7[0]!.title, "Preview title", "Ctrl+S in the preview mode must persist the typed title.");
+			assert.deepEqual(h7.runtimeErrors, [], "The host reported plugin UI errors.");
+		} finally {
+			await h7.dispose();
 		}
 
 		// 8) 全程零宿主校验异常：图标按钮、徽标与树都通过宿主强校验。
@@ -677,7 +713,7 @@ reported(it, "ST-S01-08", "真实宿主界面：组织与检索", async () => {
 		assert.deepEqual(titles(), [], "An empty folder must not list any note.");
 		const emptyState = container.querySelector(".nt-list .nt-empty")?.textContent ?? "";
 		assert.ok(emptyState.length > 0, "The empty-folder empty state is missing.");
-		assert.ok(!/match/i.test(emptyState), `The empty-folder state must not mention a search mismatch: ${emptyState}`);
+		assert.match(emptyState, /folder is empty/i, `The empty-folder state must say the folder is empty: ${emptyState}`);
 		assert.equal(findButton(container, "Clear filters"), undefined, "The empty-folder state must not offer a clear-filters button.");
 
 		// 6) 选中父文件夹：列表含该文件夹及其子孙文件夹的笔记。
@@ -773,6 +809,24 @@ reported(it, "ST-S01-08", "真实宿主界面：组织与检索", async () => {
 		notes = await h.readNotes();
 		assert.equal(notes[0]!.title, "Renamed rule", "Saving after a rename must not revert the title.");
 		assert.equal(notes[0]!.body, "Rule of the day\nThe rule for today, edited.", "The edited body must be persisted.");
+
+		// 12) 摘要去重：正文以 Markdown 标题起头、标题由默认补全去掉标记时，摘要取下一个非空行。
+		await act(async () => { findButton(container, "New note")!.click(); await flush(); });
+		const headingArea = container.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
+		assert.ok(headingArea, "The immediate new note must open the editor.");
+		headingArea!.value = "# Heading title\nSecond line body";
+		headingArea!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+		await act(async () => { findButton(container, "Save")!.click(); await flush(); });
+		await act(async () => { await waitFor(() => Boolean(container.querySelector(".nt-item-title"))); });
+		notes = await h.readNotes();
+		const headingNote = notes.find(note => note.body === "# Heading title\nSecond line body");
+		assert.ok(headingNote, "The heading note must be persisted.");
+		assert.equal(headingNote!.title, "Heading title", "The default title must drop the Markdown heading marker.");
+		const headingItem = [...container.querySelectorAll<HTMLElement>(".nt-item")]
+			.find(node => node.querySelector(".nt-item-title")?.textContent?.trim() === "Heading title");
+		assert.ok(headingItem, "The heading note row is missing.");
+		assert.equal(headingItem!.querySelector(".nt-item-summary")?.textContent?.trim(), "Second line body",
+			"The list summary must not repeat the title of a note whose body starts with a Markdown heading.");
 
 		assert.deepEqual(h.runtimeErrors, [], "The host reported plugin UI errors.");
 	} finally {

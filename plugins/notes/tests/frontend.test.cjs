@@ -405,7 +405,7 @@ reported(test, 'ST-S01-05', '文件夹归类与筛选', async () => {
   await flush();
   const emptyText = f.app.querySelector('.nt-empty')?.textContent ?? '';
   assert.ok(emptyText, 'The empty-folder empty state is missing.');
-  assert.ok(!/match/i.test(emptyText), `The empty-folder state must not mention a search mismatch: ${emptyText}`);
+  assert.match(emptyText, /folder is empty/i, `The empty-folder state must say the folder is empty: ${emptyText}`);
   assert.equal([...f.app.querySelectorAll('button')].filter(node => node.textContent === 'Clear filters').length, 0,
     'The empty-folder state must not offer a clear-filters button.');
   f.dispose();

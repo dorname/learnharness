@@ -246,6 +246,33 @@ reported(test, 'UT-S01-07', 'AI 整理模型不可用', async () => {
     const listed = await badLevel.call('notes.list');
     assert.equal(listed.notes[0].body, 'Original body.');
   } finally { badLevel.close(); }
+  // cheap 槽位缺失但目录里有默认模型：回退使用 defaults 模型，不静默降级。
+  let fallbackRequest = null;
+  const fallback = fixture({
+    inference: {
+      catalog: async () => ({
+        slots: { cheap: null },
+        defaults: { model: { provider: 'test', id: 'default-model' } },
+        models: [{ provider: 'test', id: 'default-model', supportedLevels: ['off'] }],
+        providers: [{ id: 'test', keyPresent: true }],
+      }),
+      async complete(input) {
+        fallbackRequest = input;
+        return { role: 'assistant', content: [{ type: 'text', text: '# Refined\n\nFallback body.' }], stopReason: 'stop', usage: { input: 1, output: 1, totalTokens: 2 } };
+      },
+    },
+  });
+  try {
+    const created = await fallback.call('notes.create', { title: 'Draft', body: 'Original body.', source: source() });
+    const refined = await fallback.call('notes.refine', { id: created.note.id });
+    assert.equal(refined.original, 'Original body.', 'The refine preview must keep the original body.');
+    assert.match(refined.refined, /Fallback body\./);
+    assert.ok(fallbackRequest, 'The fallback model must actually be called.');
+    assert.equal(fallbackRequest.model.provider, 'test');
+    assert.equal(fallbackRequest.model.id, 'default-model', 'A missing cheap slot must fall back to the catalog default model.');
+    const listed = await fallback.call('notes.list');
+    assert.equal(listed.notes[0].body, 'Original body.', 'The refine preview must not change the body.');
+  } finally { fallback.close(); }
 });
 
 reported(test, 'UT-S01-08', 'AI 整理确认后应用', async () => {
