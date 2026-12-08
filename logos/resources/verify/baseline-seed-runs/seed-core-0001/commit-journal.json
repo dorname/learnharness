@@ -1,0 +1,42 @@
+{
+  "phase": "committed",
+  "run_id": "seed-core-0001",
+  "module": "core",
+  "targets": [
+    {
+      "target_path": "logos/resources/reference/core-system-map.md",
+      "old_sha256": null,
+      "new_sha256": "54e21283f5fa315002bae9a7a8bd10e6e868af30d230be73fb59fe5c2bd13f51",
+      "applied": true
+    },
+    {
+      "target_path": "logos/resources/reference/core-scenario-candidates.md",
+      "old_sha256": null,
+      "new_sha256": "11730ba67a8392c18b5895c9bb12b1e772482cdbeb54c38debdd7ea97509a015",
+      "applied": true
+    }
+  ],
+  "index": {
+    "yaml_backup_path": "/home/kyle/learnharness/logos/resources/verify/baseline-seed-runs/seed-core-0001/backup/logos-project.yaml.bak",
+    "old_yaml_sha256": "128de64d58b08fc303b52d421a899fb5515272223b429fc0851ef99434af5bd5"
+  },
+  "state_transition": {
+    "from": "required",
+    "to": "seeded"
+  },
+  "keys": [
+    "core::119d85333b7c",
+    "core::4dacec05a069",
+    "core::74c260fc1fc0",
+    "core::8905cf7ebbd9",
+    "core::900f15602187",
+    "core::9e017fa58964",
+    "core::9f2126ee1fd8",
+    "core::a122fb282d7f",
+    "core::b2d582d61f1f",
+    "core::c473bd94b785",
+    "core::d9f228b0d567",
+    "core::df74c0c5a7a4",
+    "core::ed33e53c339c"
+  ]
+}

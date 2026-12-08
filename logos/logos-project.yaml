@@ -1,0 +1,44 @@
+project:
+  name: learnharness
+  description: ""
+  methodology: OpenLogos
+tech_stack: {}
+scenario_counter:
+  next_id: 1
+modules:
+  - id: core
+    name: 核心功能
+    lifecycle: launched
+    bootstrap: adopted
+    baseline_seed_state: seeded
+    skip_phases:
+      - api
+      - database
+      - scenario
+    deployment_required: true
+    product_type: desktop
+deployment_gates:
+  core:
+    deployment_required: true
+    smoke_required: true
+    environments:
+      - staging
+resource_index:
+  - path: skills/learnharness/SKILL.md
+    desc: learnharness Skill。使用 learnharness 功能时必读。
+  - path: skills/learnharness-plugins/SKILL.md
+    desc: learnharness-plugins Skill。使用 learnharness-plugins 功能时必读。
+  - path: logos/resources/prd/1-product-requirements/core-01-requirements.md
+    desc: add-notes-plugin 创建的 requirement 基线
+  - path: logos/resources/prd/2-product-design/1-feature-specs/core-S01-notes.md
+    desc: add-notes-plugin 创建的 feature 基线
+  - path: logos/resources/test/core-S01-test-cases.md
+    desc: add-notes-plugin 创建的 test 基线
+conventions:
+  - 遵循 OpenLogos 三层推进模型（Why → What → How）
+  - 每次变更必须先创建 logos/changes/ 变更提案
+baseline_index:
+  core:
+    source_hash: e31be01985c77b11064d8e4da9eb8a0bab71ad613dd2938cc7329c92a55ef1f4
+    denominator: 13
+    generated_at: 2026-12-07T12:17:42.978Z

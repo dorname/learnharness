@@ -1,0 +1,29 @@
+{
+  "module": "core",
+  "expected": [
+    {
+      "kind": "system-map",
+      "target_path": "logos/resources/reference/core-system-map.md",
+      "candidate_keys": []
+    },
+    {
+      "kind": "scenario-candidates",
+      "target_path": "logos/resources/reference/core-scenario-candidates.md",
+      "candidate_keys": [
+        "core::df74c0c5a7a4",
+        "core::d9f228b0d567",
+        "core::119d85333b7c",
+        "core::ed33e53c339c",
+        "core::a122fb282d7f",
+        "core::9f2126ee1fd8",
+        "core::74c260fc1fc0",
+        "core::8905cf7ebbd9",
+        "core::900f15602187",
+        "core::4dacec05a069",
+        "core::b2d582d61f1f",
+        "core::9e017fa58964",
+        "core::c473bd94b785"
+      ]
+    }
+  ]
+}
