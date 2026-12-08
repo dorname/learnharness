@@ -3,7 +3,65 @@
 // only, with a small in-memory backend standing in for the plugin operations.
 const { parseHTML } = require('linkedom');
 
+// 宿主徽标校验依赖 CSS.supports；Node 环境没有 CSS 对象，
+// 这里补一个最小实现，让夹具与真实宿主走同一条判定路径。
+const FIXTURE_COLORS = ['#64748b', '#2563eb', '#7c3aed'];
+function installCssStub() {
+  globalThis.CSS = {
+    supports(property, value) {
+      const text = String(value).trim();
+      if (property === 'color') return FIXTURE_COLORS.includes(text);
+      if (property === 'background-color') return FIXTURE_COLORS.some(color => text === `color-mix(in oklab, ${color} 15%, transparent)`);
+      return false;
+    },
+  };
+}
+
+// 与宿主 components/plugin-ui-host.tsx 的 validateButton 同规则：
+// iconOnly 按钮必须同时有非空图标与非空 label，否则挂载即抛 TypeError。
+function validateButton(props) {
+  const { icon, iconOnly, label } = props ?? {};
+  if (icon !== undefined && typeof icon !== 'string') throw new TypeError('Button icon must be SVG markup.');
+  if (iconOnly !== undefined && typeof iconOnly !== 'boolean') throw new TypeError('Button iconOnly must be a boolean.');
+  if (typeof label !== 'string') throw new TypeError('Button label must be a string.');
+  if (iconOnly && (!icon?.trim() || !label.trim())) throw new TypeError('Icon-only buttons require a nonblank label and icon.');
+}
+
+// 与宿主 validateBadge 同规则：text 必须是字符串，color 必须是非空且支持背景色的合法颜色。
+function validateBadge(props) {
+  const { text, color } = props ?? {};
+  if (typeof text !== 'string') throw new TypeError('Badge text must be a string.');
+  if (color !== undefined && (typeof color !== 'string' || !color.trim() ||
+    !globalThis.CSS?.supports('color', color) ||
+    !globalThis.CSS.supports('background-color', `color-mix(in oklab, ${color} 15%, transparent)`))) {
+    throw new TypeError('Badge color must be a valid CSS color supporting a background tint.');
+  }
+}
+
+// 与宿主 components/plugin-tree.tsx 的 validatePluginTree 同规则：
+// 列键唯一、列宽合法、行键全局唯一。
+function validatePluginTree(tree) {
+  const columns = new Set();
+  for (const column of tree?.columns ?? []) {
+    if (typeof column.key !== 'string' || columns.has(column.key)) throw new TypeError('Tree column keys must be unique strings.');
+    columns.add(column.key);
+    if (typeof column.width === 'number' ? !Number.isFinite(column.width) || column.width < 0 : typeof column.width !== 'string' || !column.width.trim()) {
+      throw new TypeError('Tree column width must be a finite nonnegative number or a nonblank CSS width string.');
+    }
+  }
+  const rows = new Set();
+  const visit = entries => {
+    for (const row of entries) {
+      if (typeof row.key !== 'string' || rows.has(row.key)) throw new TypeError('Tree row keys must be globally unique strings.');
+      rows.add(row.key);
+      if (row.children) visit(row.children);
+    }
+  };
+  visit(tree?.rows ?? []);
+}
+
 function createDocument() {
+  installCssStub();
   const { document, window } = parseHTML('<html><body></body></html>');
   global.document = document;
   if (!global.crypto) global.crypto = require('node:crypto').webcrypto;
@@ -97,16 +155,18 @@ function fixture(document, options = {}) {
   const store = options.backend ?? backend();
   let view;
 
-  function handle(kind, container, props, signal, render, cleanup) {
+  function handle(kind, container, props, signal, render, cleanup, validate) {
     let current = props, disposed = false;
     const mount = {
       kind, container, get props() { return current; }, signal,
-      update(next) { if (!disposed) { current = { ...current, ...next }; render?.(current); } },
+      update(next) { if (!disposed) { const updated = { ...current, ...next }; validate?.(updated); current = updated; render?.(current); } },
       dispose() { if (disposed) return; disposed = true; cleanup?.(); container.replaceChildren(); },
       get disposed() { return disposed; },
     };
     handles.push(mount);
     signal.addEventListener('abort', () => mount.dispose(), { once: true });
+    // 与宿主一致：校验先于渲染，非法属性同步抛错，不留下半挂载的控件。
+    validate?.(current);
     render?.(current);
     return mount;
   }
@@ -159,13 +219,13 @@ function fixture(document, options = {}) {
           if (p.icon) { const icon = document.createElement('span'); icon.setAttribute('aria-hidden', 'true'); icon.innerHTML = p.icon; button.append(icon); }
           if (p.iconOnly) button.setAttribute('aria-label', p.label);
           else { button.removeAttribute('aria-label'); button.append(document.createTextNode(p.label)); }
-        });
+        }, undefined, validateButton);
         return mount;
       },
       mountBadge(container, props, { signal }) {
         const badge = document.createElement('span');
         container.append(badge);
-        return handle('badge', container, props, signal, p => { badge.textContent = p.text; });
+        return handle('badge', container, props, signal, p => { badge.textContent = p.text; }, undefined, validateBadge);
       },
       mountComposer(container, props, { signal }) {
         const area = document.createElement('textarea');
@@ -220,7 +280,7 @@ function fixture(document, options = {}) {
           rows(p.rows);
           for (const [key, entry] of entries) if (!visible.has(key)) { drop(entry); entries.delete(key); }
         }
-        return handle('tree', container, props, signal, render, () => { for (const entry of entries.values()) drop(entry); entries.clear(); });
+        return handle('tree', container, props, signal, render, () => { for (const entry of entries.values()) drop(entry); entries.clear(); }, validatePluginTree);
       },
       openDialog(props, options) { return overlay('dialog', props, options); },
       openMenu(anchor, props, { signal }) {
@@ -261,4 +321,4 @@ function click(root, name) {
   button.click();
   return button;
 }
-module.exports = { fixture, backend, createDocument, flush, click };
+module.exports = { fixture, backend, createDocument, flush, click, validateButton, validateBadge, validatePluginTree };

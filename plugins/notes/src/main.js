@@ -1,6 +1,5 @@
-// Notes plugin frontend: the notes library view (folder tree, note list,
-// editor/preview) plus the capture entry points. Every value is owned by the
-// plugin; the host widgets are controlled.
+// Notes 插件前端：笔记库视图（文件夹树、笔记列表、编辑/预览区）与多入口捕获。
+// 数据全部由插件自有；宿主控件（mountTree/mountButton/mountBadge/mountMarkdown/openDialog/openMenu）受控使用。
 const el = (tag, className, text) => {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -11,6 +10,11 @@ const message = error => error instanceof Error ? error.message : String(error);
 const SOURCE_LABEL = { manual: 'Manual', session: 'Session', agent: 'Agent' };
 const SOURCE_COLOR = { manual: '#64748b', session: '#2563eb', agent: '#7c3aed' };
 const sourceLabel = kind => SOURCE_LABEL[kind] ?? 'Manual';
+// 行菜单触发按钮的内联 SVG 图标。
+// 宿主 validateButton 规定：iconOnly 按钮必须同时提供非空图标与非空 label，否则挂载即抛错。
+const ICON_MORE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="currentColor" focusable="false"><circle cx="3.5" cy="8" r="1.3" /><circle cx="8" cy="8" r="1.3" /><circle cx="12.5" cy="8" r="1.3" /></svg>';
+// 编辑区文本框的无障碍名称。
+const EDITOR_LABEL = 'Note body';
 
 function lifetime(...parents) {
   const controller = new AbortController();
@@ -20,7 +24,7 @@ function lifetime(...parents) {
   return controller;
 }
 
-// The last visible assistant text and its message id form the capture excerpt.
+// 最近一条助手可见文本与其消息 id 组成捕获摘录。
 function excerptOf(view) {
   const transcript = Array.isArray(view?.transcript) ? view.transcript : [];
   for (let index = transcript.length - 1; index >= 0; index--) {
@@ -37,12 +41,16 @@ function excerptOf(view) {
 }
 
 export function activate(ctx) {
-  for (const capability of ['mountBadge', 'mountButton', 'mountComposer', 'mountMarkdown', 'mountTree', 'openDialog', 'openMenu']) {
+  // 能力探测：宿主缺少任一必需控件时立即失败，避免运行期渲染崩溃。
+  // 编辑区是插件自有 textarea，不依赖宿主的聊天输入框。
+  for (const capability of ['mountBadge', 'mountButton', 'mountMarkdown', 'mountTree', 'openDialog', 'openMenu']) {
     if (typeof ctx.ui?.[capability] !== 'function') throw new Error(`Notes requires a newer LearnHarness host with ctx.ui.${capability}. Please update LearnHarness.`);
   }
   const registrations = [], observers = new Set();
   let snapshot = { notes: [], folders: [] };
   let selectedFolderId = null, selectedNoteId = null;
+  // 当前笔记库视图的挂载作用域信号：视图未挂载时退回激活级信号。
+  let viewScopeSignal = null;
   const expanded = new Set();
   const publish = value => { snapshot = value; for (const observer of observers) observer(value); };
   const refresh = async () => {
@@ -97,7 +105,9 @@ export function activate(ctx) {
   }
   const selectedNote = state => state.notes.find(note => note.id === selectedNoteId) ?? null;
 
-  function folderRows(folders, parentId) {
+  // 文件夹树行。行菜单触发的按钮是图标按钮，必须带内联 SVG 与语义化 label；
+  // 菜单与随后的对话框绑定视图级 signal，行重绘不会把它们提前销毁。
+  function folderRows(folders, parentId, viewSignal) {
     return folders.filter(folder => (folder.parent_id ?? null) === parentId).map(folder => ({
       key: `folder:${folder.id}`,
       content: (container, signal) => {
@@ -107,25 +117,28 @@ export function activate(ctx) {
           variant: selectedFolderId === folder.id ? 'default' : 'ghost',
           onClick: () => { selectedFolderId = folder.id; selectedNoteId = null; render(); },
         }, { signal });
-        const menu = ctx.ui.mountButton(container, {
-          label: '⋯', iconOnly: true, title: `Actions for ${folder.name}`,
+        const menuButton = ctx.ui.mountButton(container, {
+          label: `Folder actions for ${folder.name}`,
+          icon: ICON_MORE,
+          iconOnly: true,
+          title: `Folder actions for ${folder.name}`,
           size: 'sm', variant: 'ghost',
           onClick: () => ctx.ui.openMenu(container, {
-            label: `Actions for ${folder.name}`,
+            label: `Folder actions for ${folder.name}`,
             items: [
-              { key: 'rename', label: 'Rename folder', onSelect: () => renameFolder(folder, signal) },
-              { key: 'delete', label: 'Delete folder', onSelect: () => deleteFolder(folder, signal) },
+              { key: 'rename', label: 'Rename folder', onSelect: () => renameFolder(folder, viewSignal) },
+              { key: 'delete', label: 'Delete folder', onSelect: () => deleteFolder(folder, viewSignal) },
             ],
-          }, { signal }),
+          }, { signal: viewSignal }),
         }, { signal });
-        return () => { handle.dispose(); menu.dispose(); };
+        return () => { handle.dispose(); menuButton.dispose(); };
       },
       cells: { count: String(folders.filter(other => other.parent_id === folder.id).length) },
       disclosure: { label: '▸', expanded: expanded.has(folder.id), onChange: value => {
         if (value) expanded.add(folder.id); else expanded.delete(folder.id);
         render();
       } },
-      children: folderRows(folders, folder.id),
+      children: folderRows(folders, folder.id, viewSignal),
     }));
   }
 
@@ -259,26 +272,32 @@ export function activate(ctx) {
   let render = () => {};
   function mountLibrary(container, hostSignal) {
     const scope = lifetime(hostSignal, ctx.signal), signal = scope.signal;
+    viewScopeSignal = signal;
     const root = el('div', 'nt-root nt-library');
     const toolbar = el('div', 'nt-toolbar'), error = el('p', 'nt-error');
     error.setAttribute('role', 'alert');
     const showError = text => { if (!signal.aborted) error.textContent = text; };
-    const openNoteMenu = (note, anchor, menuSignal, reportError) => ctx.ui.openMenu(anchor, {
-      label: `Actions for ${note.title}`,
+    // 笔记行菜单及其触发的对话框一律绑定视图级 signal，行重绘不会提前销毁它们。
+    const openNoteMenu = (note, anchor, reportError) => ctx.ui.openMenu(anchor, {
+      label: `Note actions for ${note.title}`,
       items: [
-        { key: 'move', label: 'Move to folder', onSelect: () => moveNote(note, menuSignal) },
-        { key: 'rename', label: 'Rename', onSelect: () => renameNote(note, menuSignal) },
-        { key: 'export', label: 'Export md', onSelect: () => exportNote(note, menuSignal, reportError) },
-        { key: 'delete', label: 'Delete', onSelect: () => deleteNote(note, menuSignal) },
+        { key: 'move', label: 'Move to folder', onSelect: () => moveNote(note, signal) },
+        { key: 'rename', label: 'Rename', onSelect: () => renameNote(note, signal) },
+        { key: 'export', label: 'Export md', onSelect: () => exportNote(note, signal, reportError) },
+        { key: 'delete', label: 'Delete', onSelect: () => deleteNote(note, signal) },
       ],
-    }, { signal: menuSignal });
+    }, { signal });
     const treeSlot = el('div', 'nt-tree'), listSlot = el('section', 'nt-list'), editorSlot = el('section', 'nt-editor');
     const body = el('div', 'nt-body');
     treeSlot.setAttribute('aria-label', 'Folders'); listSlot.setAttribute('aria-label', 'Notes');
     body.append(treeSlot, listSlot, editorSlot);
     root.append(toolbar, error, body); container.append(root);
 
-    let tree, composerHandle, markdownHandle, draft = '', draftFor = null, editing = false;
+    let tree, markdownHandle = null;
+    // 列表子作用域与本轮挂载的控件句柄：重绘前必须显式释放。
+    let listScope = null, listWidgets = [];
+    // 编辑区隔离状态：key 不变说明还是同一篇笔记的同一种模式，后台刷新不得重建它。
+    let editorKey = null, editing = false, draft = '', draftFor = null;
     const listRoot = listSlot, editorRoot = editorSlot;
 
     function renderTree(state) {
@@ -292,11 +311,16 @@ export function activate(ctx) {
           return () => handle.dispose();
         },
         cells: { count: String(state.notes.length) },
-      }, ...folderRows(state.folders, null)];
+      }, ...folderRows(state.folders, null, signal)];
       const props = { label: 'Folders', rows, columns: [{ key: 'count', header: 'Notes', width: 60, align: 'right' }] };
       if (tree) tree.update(props); else tree = widget(ctx.ui.mountTree(treeSlot, props, { signal }), signal);
     }
     function renderList(state) {
+      // 重绘前释放上一轮挂载的全部控件，并中止列表子 AbortController，避免宿主 portal 泄漏。
+      for (const handle of listWidgets.splice(0)) handle.dispose();
+      if (listScope) listScope.abort();
+      listScope = lifetime(signal);
+      const listSignal = listScope.signal;
       listRoot.replaceChildren();
       const list = el('ul', 'nt-notes');
       const visible = notesOf(state);
@@ -307,35 +331,49 @@ export function activate(ctx) {
         const item = el('li', 'nt-item');
         if (note.id === selectedNoteId) item.classList.add('nt-item-selected');
         const head = el('button', 'nt-item-title', note.title);
-        head.addEventListener('click', () => { selectedNoteId = note.id; render(); }, { signal });
+        head.addEventListener('click', () => { selectedNoteId = note.id; render(); }, { signal: listSignal });
         const summary = el('p', 'nt-item-summary', String(note.body ?? '').split('\n')[0] ?? '');
         const meta = el('div', 'nt-item-meta');
         meta.append(el('span', 'nt-item-time', new Date(note.updated_at).toLocaleString()));
         const badge = el('span', 'nt-badge');
         meta.append(badge);
-        widget(ctx.ui.mountBadge(badge, { text: sourceLabel(note.source?.kind), color: SOURCE_COLOR[note.source?.kind] ?? SOURCE_COLOR.manual }, { signal }), signal);
-        ctx.ui.mountButton(meta, {
-          label: '⋯', iconOnly: true, title: `Actions for ${note.title}`,
+        listWidgets.push(widget(ctx.ui.mountBadge(badge, { text: sourceLabel(note.source?.kind), color: SOURCE_COLOR[note.source?.kind] ?? SOURCE_COLOR.manual }, { signal: listSignal }), listSignal));
+        // 来源徽标与行菜单按钮的句柄都登记到本轮列表控件表，重绘时统一释放。
+        listWidgets.push(widget(ctx.ui.mountButton(meta, {
+          label: `Note actions for ${note.title}`,
+          icon: ICON_MORE,
+          iconOnly: true,
+          title: `Note actions for ${note.title}`,
           size: 'sm', variant: 'ghost',
-          onClick: () => openNoteMenu(note, item, signal, showError),
-        }, { signal });
+          onClick: () => openNoteMenu(note, item, showError),
+        }, { signal: listSignal }), listSignal));
         item.append(head, summary, meta); list.append(item);
         item.addEventListener('contextmenu', event => {
           event.preventDefault?.();
-          openNoteMenu(note, item, signal, showError);
-        }, { signal });
+          openNoteMenu(note, item, showError);
+        }, { signal: listSignal });
       }
       listRoot.append(list);
     }
+    // 当前笔记的可见正文：有草稿时用草稿，否则用账本正文。
+    const bodyOf = note => draftFor === note.id ? draft : String(note.body ?? '');
     function renderEditor(state) {
-      if (composerHandle) { composerHandle.dispose(); composerHandle = undefined; }
+      const note = selectedNote(state);
+      const key = note ? `${note.id}:${editing ? 'edit' : 'read'}` : 'empty';
+      if (key === editorKey) {
+        // 后台刷新（如 notes-changed）不重建编辑区：编辑态保持同一个 textarea，
+        // 焦点、选区与未保存草稿都不丢；预览态只更新文本，不重建节点。
+        if (!editing && note && markdownHandle) markdownHandle.update({ text: bodyOf(note) });
+        return;
+      }
+      editorKey = key;
       if (markdownHandle) { markdownHandle.dispose(); markdownHandle = undefined; }
       editorRoot.replaceChildren();
-      const note = selectedNote(state);
       if (!note) {
         editorRoot.append(el('p', 'nt-empty', 'Select a note to read or edit it.'));
         return;
       }
+      if (editing && draftFor !== note.id) { draft = String(note.body ?? ''); draftFor = note.id; }
       const bar = el('div', 'nt-editor-bar');
       const title = el('input', 'nt-title'); title.value = note.title; title.setAttribute('aria-label', 'Note title');
       title.addEventListener('change', () => { void saveNote(note.id, { title: title.value }); }, { signal });
@@ -343,7 +381,7 @@ export function activate(ctx) {
       const actions = el('div', 'nt-actions');
       bar.append(actions);
       button(actions, editing ? 'Preview' : 'Edit', () => { editing = !editing; render(); }, signal);
-      button(actions, 'Save', () => saveNote(note.id, { body: editing ? draft : note.body, title: title.value }), signal, { variant: 'default' });
+      button(actions, 'Save', () => saveNote(note.id, { body: bodyOf(note), title: title.value }), signal, { variant: 'default' });
       button(actions, 'Refine with AI', () => refineNote(note, signal, showError), signal);
       button(actions, 'Move to folder', () => moveNote(note, signal), signal);
       button(actions, 'Export md', () => exportNote(note, signal, showError), signal);
@@ -351,15 +389,20 @@ export function activate(ctx) {
       const pane = el('div', 'nt-pane');
       editorRoot.append(bar, pane);
       if (editing) {
-        if (draftFor !== note.id) { draft = note.body ?? ''; draftFor = note.id; }
-        composerHandle = widget(ctx.ui.mountComposer(pane, {
-          value: draft,
-          onChange: value => { draft = value; },
-          onSend: () => saveNote(note.id, { body: draft, title: title.value }),
-          placeholder: 'Write Markdown here',
-        }, { signal }), signal);
+        // 编辑区是插件自有的多行 textarea：Enter 正常换行，不被任何提交逻辑拦截；
+        // Ctrl/Cmd+S 触发一次即时保存。宿主聊天输入框的「Enter 即发送」约定不适用长文笔记。
+        const area = el('textarea', 'nt-editor-textarea');
+        area.setAttribute('aria-label', EDITOR_LABEL);
+        area.value = bodyOf(note);
+        area.addEventListener('input', () => { draft = area.value; }, { signal });
+        area.addEventListener('keydown', event => {
+          if (!(event.ctrlKey || event.metaKey) || (event.key !== 's' && event.key !== 'S')) return;
+          event.preventDefault();
+          void saveNote(note.id, { body: area.value, title: title.value });
+        }, { signal });
+        pane.append(area);
       } else {
-        markdownHandle = widget(ctx.ui.mountMarkdown(pane, { text: note.body ?? '' }, { signal }), signal);
+        markdownHandle = widget(ctx.ui.mountMarkdown(pane, { text: bodyOf(note) }, { signal }), signal);
       }
     }
     async function saveNote(id, patch) {
@@ -381,25 +424,35 @@ export function activate(ctx) {
       if (loadError) { showError(loadError); return; }
       showError(''); render();
     }, signal);
-    return () => { scope.abort(); render = () => {}; root.remove(); };
+    return () => { scope.abort(); render = () => {}; viewScopeSignal = null; root.remove(); };
   }
 
   registrations.push(ctx.registerView({ id: 'library', name: 'Notes', mount: mountLibrary }));
+  // 侧栏入口只负责打开笔记库视图，不再占用笔记库内部的新建快捷键。
   registrations.push(ctx.registerAction({
     id: 'open-notes', name: 'Notes',
-    shortcut: { scope: { views: ['library'] } },
     run: () => ctx.app.openView('library'),
   }));
   registrations.push(ctx.placeAction({ id: 'open-notes-sidebar', actionId: 'open-notes', location: 'sidebar' }));
+  // 会话内捕获：默认 mod+shift+s，只在教学与练习会话里生效。
   registrations.push(ctx.registerAction({
     id: 'capture-note', name: 'Save note',
-    shortcut: { scope: { sessions: ['teaching', 'practice'] } },
+    shortcut: { scope: { sessions: ['teaching', 'practice'] }, defaultBinding: 'mod+shift+s' },
     run(context) {
       if (context.surface !== 'session') { void ctx.app.openView('library'); return; }
       void captureNote(context.view, ctx.signal);
     },
   }));
   registrations.push(ctx.placeAction({ id: 'capture-note-top-bar', actionId: 'capture-note', location: 'top-bar', sessions: ['teaching', 'practice'] }));
+  // 笔记库内新建：默认 mod+shift+n，只在笔记库视图里生效。
+  registrations.push(ctx.registerAction({
+    id: 'new-note', name: 'New note',
+    shortcut: { scope: { views: ['library'] }, defaultBinding: 'mod+shift+n' },
+    run() {
+      ctx.app.openView('library');
+      void createNote(viewScopeSignal ?? ctx.signal);
+    },
+  }));
   registrations.push(ctx.onNotification(() => { void refresh(); }));
   registrations.push(ctx.onResync(() => { void refresh(); }));
   const dispose = () => { for (const unregister of registrations.splice(0).reverse()) unregister(); observers.clear(); };

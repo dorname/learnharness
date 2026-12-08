@@ -108,9 +108,26 @@
   padding: 6px 8px;
 }
 
-.nt-input {
+/* 只有多行输入框才需要最小高度与纵向拉伸；单行 input/select 保持单行排版 */
+textarea.nt-input {
   min-height: 96px;
   resize: vertical;
+}
+
+/* 笔记正文编辑区：插件自有的长文 Markdown 输入框 */
+.nt-editor-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 260px;
+  resize: vertical;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  color: inherit;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: var(--nt-radius);
+  padding: 8px 10px;
 }
 
 .nt-field {

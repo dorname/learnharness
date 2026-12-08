@@ -25,8 +25,10 @@ const titlesOf = f => [...f.app.querySelectorAll('.nt-item-title')].map(node => 
 function openNoteMenu(f, document, title) {
   const item = [...f.app.querySelectorAll('.nt-item')].find(node => node.querySelector('.nt-item-title')?.textContent === title);
   assert.ok(item, `Missing note item: ${title}`);
-  const trigger = item.querySelector('button[aria-label="⋯"]');
+  // 行菜单触发按钮是图标按钮：语义化 label 取代旧的「⋯」文本。
+  const trigger = item.querySelector(`button[aria-label="Note actions for ${title}"]`);
   assert.ok(trigger, `Missing the note menu trigger: ${title}`);
+  assert.ok(trigger.querySelector('svg'), 'The note menu trigger must carry an inline SVG icon.');
   trigger.click();
   const menu = document.querySelector('[role="menu"]');
   assert.ok(menu, `The note menu did not open: ${title}`);
@@ -34,9 +36,9 @@ function openNoteMenu(f, document, title) {
 }
 
 function openFolderMenu(f, document, name) {
-  const row = [...f.app.querySelectorAll('[data-fixture-row]')].find(node => node.querySelector('button[aria-label="⋯"]') && node.textContent.includes(name));
+  const row = [...f.app.querySelectorAll('[data-fixture-row]')].find(node => node.querySelector(`button[aria-label="Folder actions for ${name}"]`));
   assert.ok(row, `Missing folder row: ${name}`);
-  row.querySelector('button[aria-label="⋯"]').click();
+  row.querySelector(`button[aria-label="Folder actions for ${name}"]`).click();
   const menu = document.querySelector('[role="menu"]');
   assert.ok(menu, `The folder menu did not open: ${name}`);
   return menu;
@@ -99,9 +101,15 @@ reported(test, 'ST-S01-03', '停用后无残留入口且数据保留', async () 
   await flush();
   await createNote(f, document, 'Kept', 'kept body');
 
-  assert.equal(f.actions.size, 2);
+  // 三个动作：打开笔记库、会话捕获、笔记库内新建；两个显式放置。
+  assert.equal(f.actions.size, 3);
   assert.equal(f.placements.size, 2);
   assert.equal(f.views.size, 1);
+  // 快捷键按作用域拆分：侧栏入口不绑定快捷键，捕获与新建各自带默认键。
+  const shortcutOf = id => [...f.actions].find(entry => entry.id === id)?.shortcut;
+  assert.equal(shortcutOf('open-notes'), undefined);
+  assert.deepEqual(shortcutOf('capture-note'), { scope: { sessions: ['teaching', 'practice'] }, defaultBinding: 'mod+shift+s' });
+  assert.deepEqual(shortcutOf('new-note'), { scope: { views: ['library'] }, defaultBinding: 'mod+shift+n' });
   assert.ok(f.app.querySelector('.nt-library'));
 
   f.unmount();

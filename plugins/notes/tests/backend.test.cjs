@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { execFileSync } = require('node:child_process');
 const { reported } = require('./reporter.cjs');
 const { createBackend } = require('../src/backend.cjs');
 
@@ -13,6 +14,15 @@ const workingCatalog = {
   slots: { cheap: { model: { provider: 'test', id: 'cheap-model' } } },
   models: [{ provider: 'test', id: 'cheap-model', name: 'Cheap', supportedLevels: ['off'] }],
 };
+
+// 加载构建产物；产物缺失时先构建一次，保证用例始终针对真实 dist 契约
+function loadDistBackend() {
+  const dist = path.join(__dirname, '../dist/backend.cjs');
+  if (!fs.existsSync(dist)) {
+    execFileSync(process.execPath, [path.join(__dirname, '../scripts/build.mjs')], { stdio: 'ignore' });
+  }
+  return require(dist);
+}
 
 function fixture(options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-backend-'));
@@ -356,4 +366,33 @@ reported(test, 'ST-S01-04', '重启恢复', async () => {
       assert.equal(child.parent_id, parent.folder.id);
     } finally { recovered.close(); }
   } finally { h.close(); }
+});
+
+reported(test, 'UT-S01-12', '后端 activate 契约', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-activate-'));
+  try {
+    const controller = new AbortController();
+    const cleanups = [], handlers = new Map();
+    const ctx = {
+      manifest: { id: 'notes' },
+      directory: root,
+      dataDirectory: path.join(root, 'data'),
+      signal: controller.signal,
+      cleanup(fn) { cleanups.push(fn); },
+      handle(name, handler) { handlers.set(name, handler); return () => handlers.delete(name); },
+      registerInstructions() { return () => {}; },
+      registerTools() { return () => {}; },
+      inference: { catalog: async () => emptyCatalog, complete: async () => { throw new Error('no model'); } },
+      events: { emit() {} },
+    };
+    const backend = loadDistBackend();
+    const returned = backend.activate(ctx);
+    // 宿主只接受 undefined 或清理函数；返回普通对象会让插件加载即报错
+    assert.ok(returned === undefined || typeof returned === 'function', 'activate must return undefined or a cleanup function.');
+    assert.equal(returned, undefined);
+    assert.ok(handlers.has('notes.create'), 'activate must register the private operations.');
+    // 清理钩子必须可以安全执行
+    for (const fn of cleanups) fn();
+    assert.ok(cleanups.length > 0, 'The backend must register at least one cleanup hook.');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

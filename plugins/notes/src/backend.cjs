@@ -213,7 +213,10 @@ function createBackend(ctx, options = {}) {
   return { store };
 }
 
+// 宿主 PluginBackendModule.activate 契约：返回值只能是 undefined 或清理函数。
+// 返回普通对象会让宿主在装配阶段抛「Plugin cleanup must be a function」，
+// 插件随即 status=error、整包不可用。内部实例改由 createBackend 导出供单元测试使用。
 function activate(ctx) {
-  return createBackend(ctx);
+  createBackend(ctx);
 }
 module.exports = { activate, createBackend, saveNoteParameters, REFINE_PROMPT, INSTRUCTIONS };
