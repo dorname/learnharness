@@ -3,8 +3,8 @@
   "change": "add-notes-plugin",
   "module": "core",
   "task_fingerprint": "sha256:6d20e76b213d97157193661870cbec54128dc3212b157f02bccae4adb17a6908",
-  "spec_fingerprint": "sha256:279df5564e6daccc2528ff6edc69e84e02e2eccaada1eea4a82e14a0b1216a45",
-  "generated_at": "2026-12-08T19:23:54.394Z",
+  "spec_fingerprint": "sha256:064ec93ccf4941ded662020ba17434b391ac69d0b98b28b98a99c03a4eeeebbc",
+  "generated_at": "2026-12-08T19:47:21.642Z",
   "slices": [
     {
       "slice_id": "slice-01-notes-plugin",
