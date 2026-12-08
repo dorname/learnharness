@@ -40,7 +40,7 @@
    - 每次列表重绘前显式 `dispose()` 上一轮挂载的 `mountBadge`/`mountButton` 并中止子 `AbortController`，避免 portal 泄漏；
    - 区分三种空态：笔记库无笔记时展示新建引导；搜索或筛选无匹配时展示「无匹配结果」与一键清空筛选按钮；选中文件夹内没有笔记且未启用搜索/筛选时展示「文件夹为空」提示（不出现清空筛选按钮）。
 3. **右：编辑与预览区**——当前选中笔记的撰写、阅读、溯源与操作区：
-   - 顶部操作条包含可编辑标题输入框（`maxlength=200`；用户清空标题框视同未改写标题，保存时按默认标题规则自动补全，不落库空白标题）、保存状态标签（`Unsaved` / `Saving…` / `Saved`）、即时保存按钮（「Save」）、编辑/预览切换、「Refine」「Export .md」「Delete」；
+   - 顶部操作条包含可编辑标题输入框（`maxlength=200`；标题去首尾空白后落库，保存状态按归一后的标题与账本比较；用户清空标题框视同未改写标题，保存时按默认标题规则自动补全，不落库空白标题）、保存状态标签（`Unsaved` / `Saving…` / `Saved`）、即时保存按钮（「Save」）、编辑/预览切换、「Refine」「Export .md」「Delete」；
    - 标题下方展示清晰溯源与归属栏：来源徽标、来源会话标题（`session` / `agent` 来源时）、所属文件夹下拉选择器（选中即保存归属）、更新时间，以及捕获引文摘录（`captured_text` 存在时；超过 160 字符截断展示，并以 `title` 属性提供全文）；
    - **编辑态**使用插件自有 `<textarea class="nt-editor-textarea">` 多行 Markdown 源码编辑器：
      - Enter 正常换行；`Ctrl/Cmd+S` 即时保存（监听绑定在编辑区容器上：标题框、正文编辑态与预览态下均可用，并阻止浏览器默认的「保存网页」行为）；
@@ -60,7 +60,7 @@
 | 侧栏「Notes」 | `sidebar` | 打开笔记库视图（不绑定笔记库内新建快捷键） |
 | 快捷键 | `keyboard`（分动作绑定） | 拆分为两个独立动作：`capture-note`（默认 `mod+shift+s`，`scope: { sessions: ["teaching","practice"] }`）在会话内等同顶栏「Save note」；`new-note`（默认 `mod+shift+n`，`scope: { views: ["library"] }`）在笔记库视图内先 flush 当前笔记草稿再立即新建笔记并聚焦编辑区 |
 
-溯源数据结构（S01-AC-01）：`source: { kind: "session", session_id, message_id, session_title, captured_text }`；手工新建为 `source: { kind: "manual" }`。**无跳转**（宿主无导航 API）：溯源以文本引用呈现，学习者经宿主侧栏按会话标题找回。
+溯源数据结构（S01-AC-01）：`source: { kind: "session", session_id, message_id, session_title, captured_text }`；手工新建为 `source: { kind: "manual" }`。`captured_text` 为引文摘录，各写入口（会话捕获与 `save_note` 工具）统一截断至 5000 字符。**无跳转**（宿主无导航 API）：溯源以文本引用呈现，学习者经宿主侧栏按会话标题找回。
 
 ### 四、agent 代记（save_note 工具）
 
