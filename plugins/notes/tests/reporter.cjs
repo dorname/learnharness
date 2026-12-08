@@ -1,6 +1,6 @@
 'use strict';
-// OpenLogos reporter: every executed case appends one JSONL record to
-// logos/resources/verify/test-results.jsonl (see logos/spec/test-results.md).
+// OpenLogos 上报器：每个执行的用例向 logos/resources/verify/test-results.jsonl
+// 追加一条 JSONL 记录（格式见 logos/spec/test-results.md）。
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -13,7 +13,7 @@ function record(id, status, durationMs, error) {
   fs.appendFileSync(RESULT_PATH, `${JSON.stringify(row)}\n`, { mode: 0o600 });
 }
 
-// Wraps a node:test case and reports its outcome under the OpenLogos case ID.
+// 包装一个 node:test 用例，并按 OpenLogos 用例 ID 上报执行结果。
 function reported(test, id, name, fn) {
   test(name, async t => {
     const started = Date.now();

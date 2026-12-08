@@ -96,6 +96,99 @@
   display: inline-flex;
 }
 
+/* 列表栏：新建按钮、搜索框与来源筛选器常驻在列表顶部 */
+.nt-list-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.nt-search {
+  flex: 1 1 120px;
+  min-width: 120px;
+  box-sizing: border-box;
+  font: inherit;
+  color: inherit;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: var(--nt-radius);
+  padding: 6px 8px;
+}
+
+.nt-source-filter {
+  width: auto;
+}
+
+/* 空态里的次级动作：清空筛选、回到新建引导 */
+.nt-link {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* 保存状态标签：Unsaved / Saving… / Saved */
+.nt-save-state {
+  font-size: 12px;
+  opacity: 0.75;
+  min-width: 56px;
+}
+
+/* 溯源与归属栏：来源徽标、会话标题、所属文件夹、更新时间与捕获引文 */
+.nt-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+  font-size: 12px;
+}
+
+.nt-meta .nt-field {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 0;
+}
+
+.nt-meta .nt-field .nt-input {
+  width: auto;
+}
+
+.nt-source-title,
+.nt-updated {
+  opacity: 0.75;
+}
+
+.nt-captured {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--border);
+  opacity: 0.85;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 编辑区顶部的内联错误提示 */
+.nt-editor-error {
+  margin: 0 0 8px;
+  color: #b91c1c;
+}
+
+/* 导出对话框里的落盘路径 */
+.nt-path {
+  margin: 4px 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .nt-title,
 .nt-input {
   width: 100%;

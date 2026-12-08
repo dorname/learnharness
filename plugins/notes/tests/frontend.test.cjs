@@ -21,6 +21,8 @@ function sessionView(overrides = {}) {
 
 const dialogOf = document => document.querySelector('[role="dialog"]');
 const titlesOf = f => [...f.app.querySelectorAll('.nt-item-title')].map(node => node.textContent);
+// 在夹具 DOM 上触发事件：linkedom 的事件类来自它自己的 window。
+const fire = (document, target, type) => target.dispatchEvent(new document.defaultView.Event(type, { bubbles: true }));
 
 function openNoteMenu(f, document, title) {
   const item = [...f.app.querySelectorAll('.nt-item')].find(node => node.querySelector('.nt-item-title')?.textContent === title);
@@ -44,14 +46,26 @@ function openFolderMenu(f, document, name) {
   return menu;
 }
 
+// 立即新建：点击「New note」直接落一条笔记并进入编辑态，不再弹新建表单对话框。
+// 不传 title 时保留占位标题，保存时按正文首个非空行自动补全。
 async function createNote(f, document, title, body) {
   click(f.app, 'New note');
   await flush();
-  const dialog = dialogOf(document);
-  assert.ok(dialog, 'The new-note dialog is missing.');
-  dialog.querySelector('input').value = title;
-  dialog.querySelector('textarea').value = body;
-  click(dialog, 'Save note');
+  await flush();
+  assert.equal(dialogOf(document), null, 'The New note button must not open a dialog any more.');
+  const area = f.app.querySelector('.nt-editor-textarea');
+  assert.ok(area, 'The immediate new note must open the editor.');
+  area.value = body;
+  fire(document, area, 'input');
+  await flush();
+  if (title !== undefined) {
+    const titleInput = f.app.querySelector('.nt-title');
+    assert.ok(titleInput, 'The editor title input is missing.');
+    titleInput.value = title;
+    fire(document, titleInput, 'input');
+    await flush();
+  }
+  click(f.app, 'Save');
   await flush();
   await flush();
 }
@@ -64,6 +78,17 @@ reported(test, 'ST-S01-01', '会话顶栏捕获到笔记列表', async () => {
   f.mount();
   await flush();
 
+  // 先建一个文件夹，供捕获对话框选择归属。
+  click(f.app, 'New folder');
+  await flush();
+  const folderDialog = dialogOf(document);
+  assert.ok(folderDialog, 'The new-folder dialog is missing.');
+  folderDialog.querySelector('input').value = 'Algebra';
+  click(folderDialog, 'Create');
+  await flush();
+  await flush();
+  const folder = f.store.state.folders[0];
+
   const action = [...f.actions].find(entry => entry.id === 'capture-note');
   assert.ok(action, 'The capture action is not registered.');
   action.run({ surface: 'session', placement: 'top-bar', view: sessionView() });
@@ -73,6 +98,12 @@ reported(test, 'ST-S01-01', '会话顶栏捕获到笔记列表', async () => {
   assert.ok(dialog, 'The capture dialog is missing.');
   assert.equal(dialog.getAttribute('aria-label'), 'Save note from session');
   assert.equal(dialog.querySelector('textarea').value, 'A half plus a half is one.');
+  // 没有页面选中文本时，默认标题取会话标题。
+  assert.equal(dialog.querySelector('input').value, 'Fractions lesson');
+  // 捕获对话框带目标文件夹下拉。
+  const target = dialog.querySelector('select');
+  assert.ok(target, 'The capture dialog is missing the target folder select.');
+  target.value = folder.id;
   dialog.querySelector('input').value = 'Fractions';
   click(dialog, 'Save note');
   await flush();
@@ -85,10 +116,46 @@ reported(test, 'ST-S01-01', '会话顶栏捕获到笔记列表', async () => {
   assert.equal(note.source.session_id, 'sess-1');
   assert.equal(note.source.message_id, 'm-2');
   assert.equal(note.source.session_title, 'Fractions lesson');
+  assert.equal(note.folder_id, folder.id, 'The captured note must land in the chosen folder.');
 
   assert.deepEqual(titlesOf(f), ['Fractions']);
   const badges = [...f.app.querySelectorAll('.nt-badge')].map(node => node.textContent.trim());
   assert.ok(badges.includes('Session'), `Missing the session badge: ${JSON.stringify(badges)}`);
+
+  // 页面选中文本优先于助手消息正文，默认标题取选中文本首行。
+  const previousWindow = globalThis.window;
+  globalThis.window = { getSelection: () => ({ toString: () => '# Selected heading\nSelected body line.' }) };
+  try {
+    action.run({ surface: 'session', placement: 'top-bar', view: sessionView() });
+    await flush();
+    const selectionDialog = dialogOf(document);
+    assert.ok(selectionDialog, 'The capture dialog did not open for the selection.');
+    assert.equal(selectionDialog.querySelector('textarea').value, '# Selected heading\nSelected body line.');
+    assert.equal(selectionDialog.querySelector('input').value, 'Selected heading');
+    click(selectionDialog, 'Save note');
+    await flush();
+    await flush();
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window; else globalThis.window = previousWindow;
+  }
+  const selected = f.store.state.notes[1];
+  assert.equal(selected.source.captured_text, '# Selected heading\nSelected body line.');
+  assert.equal(selected.title, 'Selected heading');
+
+  // 没有助手消息时不报错：摘录为空、消息 id 为空串、会话标题回退。
+  action.run({ surface: 'session', placement: 'top-bar', view: { sessionId: 'sess-2', kind: 'teaching', transcript: [{ id: 'm-9', role: 'user', parts: [{ type: 'text', text: 'Hi' }] }] } });
+  await flush();
+  const emptyDialog = dialogOf(document);
+  assert.ok(emptyDialog, 'The capture dialog did not open for the empty session.');
+  assert.equal(emptyDialog.querySelector('textarea').value, '');
+  assert.equal(emptyDialog.querySelector('input').value, 'Untitled session');
+  click(emptyDialog, 'Save note');
+  await flush();
+  await flush();
+  const empty = f.store.state.notes[2];
+  assert.equal(empty.body, '');
+  assert.equal(empty.source.message_id, '');
+  assert.equal(empty.source.session_title, 'Untitled session');
   f.dispose();
 });
 
@@ -116,14 +183,13 @@ reported(test, 'ST-S01-03', '停用后无残留入口且数据保留', async () 
   f.dispose();
   await flush();
 
-  // Every registration is withdrawn, so the host resolves no action, no
-  // placement and no view id for this plugin any more.
+  // 所有注册都被注销：宿主再也解析不出这个插件的动作、放置位与视图 id。
   assert.equal(f.actions.size, 0);
   assert.equal(f.placements.size, 0);
   assert.equal(f.views.size, 0);
   assert.equal(f.app.querySelector('.nt-library'), null);
   assert.equal(document.querySelector('[role="dialog"]'), null);
-  // The ledger is the source of truth: deactivating the plugin keeps the notes.
+  // 账本是唯一事实来源：停用插件后笔记数据仍然保留。
   assert.equal(f.store.state.notes.length, 1);
   assert.equal(f.store.state.notes[0].title, 'Kept');
 });
@@ -173,8 +239,10 @@ reported(test, 'ST-S01-05', '文件夹归类与筛选', async () => {
   assert.ok(row.textContent.includes('Algebra'));
   const allRow = f.app.querySelector('[data-fixture-row="folder:all"]');
   assert.equal(allRow.querySelector('[data-fixture-cell="count"]').textContent, '3');
+  // 没有子文件夹时不渲染展开箭头。
+  assert.equal(row.querySelector('button[aria-expanded]'), null, 'A leaf folder must not render a disclosure toggle.');
 
-  // The folder row menu renames the folder in place.
+  // 文件夹行菜单可以就地重命名文件夹。
   click(openFolderMenu(f, document, 'Algebra'), 'Rename folder');
   await flush();
   let dialog = dialogOf(document);
@@ -187,22 +255,112 @@ reported(test, 'ST-S01-05', '文件夹归类与筛选', async () => {
   const renamed = f.app.querySelector(`[data-fixture-row="folder:${folder.id}"]`);
   assert.ok(renamed.textContent.includes('Geometry'));
 
-  // Selecting the folder filters the list down to the notes it holds.
+  // 选中文件夹后，列表只剩该文件夹里的笔记。
   const folderButton = [...renamed.querySelectorAll('button')].find(node => node.textContent === 'Geometry');
   assert.ok(folderButton, 'The folder button is missing.');
   folderButton.click();
   await flush();
   assert.deepEqual(titlesOf(f).sort(), ['Proof', 'Rule']);
 
-  // Remounting the view keeps the folders and the notes.
+  // 行菜单可以建子文件夹：父级预填为当前文件夹。
+  click(openFolderMenu(f, document, 'Geometry'), 'New subfolder');
+  await flush();
+  dialog = dialogOf(document);
+  assert.ok(dialog, 'The new-subfolder dialog is missing.');
+  const parentSelect = dialog.querySelector('select');
+  assert.ok(parentSelect, 'The new-subfolder dialog is missing the parent folder select.');
+  assert.equal(parentSelect.value, folder.id, 'The parent folder must default to the current folder.');
+  dialog.querySelector('input').value = 'Circles';
+  click(dialog, 'Create');
+  await flush();
+  await flush();
+  const subfolder = f.store.state.folders.find(entry => entry.name === 'Circles');
+  assert.ok(subfolder, 'The subfolder was not created.');
+  assert.equal(subfolder.parent_id, folder.id);
+
+  // 把一条笔记移进子文件夹：父文件夹的计数必须含子孙文件夹的笔记。
+  const menu = openNoteMenu(f, document, 'Proof');
+  click(menu, 'Move to folder');
+  await flush();
+  const moveDialog = dialogOf(document);
+  moveDialog.querySelector('select').value = subfolder.id;
+  click(moveDialog, 'Move note');
+  await flush();
+  await flush();
+
+  // 父文件夹行现在有子文件夹：展开箭头出现，计数含子孙。
+  const parentRow = f.app.querySelector(`[data-fixture-row="folder:${folder.id}"]`);
+  const toggle = parentRow.querySelector('button[aria-expanded]');
+  assert.ok(toggle, 'A parent folder must render a disclosure toggle.');
+  toggle.click();
+  await flush();
+  assert.ok(f.app.querySelector(`[data-fixture-row="folder:${subfolder.id}"]`), 'The subfolder row is missing from the tree.');
+  assert.equal(parentRow.querySelector('[data-fixture-cell="count"]').textContent, '2', 'The parent count must include the notes of its descendants.');
+  assert.equal(f.app.querySelector(`[data-fixture-row="folder:${subfolder.id}"]`).querySelector('[data-fixture-cell="count"]').textContent, '1');
+
+  // 选中父文件夹时，列表含子文件夹里的笔记。
+  const parentButton = [...parentRow.querySelectorAll('button')].find(node => node.textContent === 'Geometry');
+  parentButton.click();
+  await flush();
+  assert.deepEqual(titlesOf(f).sort(), ['Proof', 'Rule']);
+
+  // 本地搜索：按标题与正文不区分大小写匹配。
+  const search = f.app.querySelector('.nt-search');
+  assert.ok(search, 'The search box is missing.');
+  search.value = 'proof';
+  fire(document, search, 'input');
+  await flush();
+  assert.deepEqual(titlesOf(f), ['Proof']);
+  search.value = 'no such note';
+  fire(document, search, 'input');
+  await flush();
+  assert.deepEqual(titlesOf(f), [], 'The search must filter the list.');
+  // 搜索无匹配时给出清空入口。
+  const clear = [...f.app.querySelectorAll('button')].find(node => node.textContent === 'Clear filters');
+  assert.ok(clear, 'The clear-filters button is missing.');
+  clear.click();
+  await flush();
+  assert.deepEqual(titlesOf(f).sort(), ['Proof', 'Rule']);
+
+  // 来源筛选：这里三条笔记都是手工笔记，选 Session 时没有匹配项。
+  const filter = f.app.querySelector('.nt-source-filter');
+  assert.ok(filter, 'The source filter is missing.');
+  filter.value = 'session';
+  fire(document, filter, 'change');
+  await flush();
+  assert.deepEqual(titlesOf(f), [], 'The source filter must filter the list.');
+  const clearAgain = [...f.app.querySelectorAll('button')].find(node => node.textContent === 'Clear filters');
+  assert.ok(clearAgain, 'The clear-filters button is missing after the source filter.');
+  clearAgain.click();
+  await flush();
+  assert.deepEqual(titlesOf(f).sort(), ['Proof', 'Rule']);
+
+  // 删除文件夹：笔记完整保留并归入未归类。
+  click(openFolderMenu(f, document, 'Geometry'), 'Delete folder');
+  await flush();
+  dialog = dialogOf(document);
+  assert.ok(dialog, 'The delete-folder dialog is missing.');
+  click(dialog, 'Delete folder');
+  await flush();
+  await flush();
+  assert.equal(f.store.state.folders.length, 0);
+  assert.equal(f.store.state.notes.length, 3);
+  assert.equal(f.store.state.notes.filter(note => note.folder_id === null).length, 3);
+
+  // 重新挂载视图后，文件夹与笔记都还在。
   f.unmount();
   f.mount();
   await flush();
   await flush();
   const rows = [...f.app.querySelectorAll('[data-fixture-row]')].map(node => node.getAttribute('data-fixture-row'));
-  assert.ok(rows.includes(`folder:${folder.id}`));
+  assert.ok(rows.includes('folder:all'));
   assert.equal(f.store.state.notes.length, 3);
-  assert.equal(f.store.state.folders.length, 1);
-  assert.deepEqual(titlesOf(f).sort(), ['Proof', 'Rule']);
+  assert.deepEqual(titlesOf(f).sort(), ['Loose', 'Proof', 'Rule']);
+
+  // 默认标题补全：标题仍是占位时用正文首个非空行（去掉前导 # 与空白）。
+  await createNote(f, document, undefined, '# Auto title\nrest of the body');
+  const auto = f.store.state.notes.at(-1);
+  assert.equal(auto.title, 'Auto title');
+  assert.equal(auto.body, '# Auto title\nrest of the body');
   f.dispose();
 });

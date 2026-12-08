@@ -1,6 +1,6 @@
 'use strict';
-// Frontend fixture for the Notes plugin: the public controlled UI contract
-// only, with a small in-memory backend standing in for the plugin operations.
+// Notes 插件的前端夹具：只暴露公开的受控 UI 契约，
+// 并用一个内存后端顶替插件操作，让前端用例不依赖真实账本。
 const { parseHTML } = require('linkedom');
 
 // 宿主徽标校验依赖 CSS.supports；Node 环境没有 CSS 对象，
@@ -65,9 +65,8 @@ function createDocument() {
   const { document, window } = parseHTML('<html><body></body></html>');
   global.document = document;
   if (!global.crypto) global.crypto = require('node:crypto').webcrypto;
-  // linkedom exposes HTMLSelectElement.value as a getter only; browsers accept
-  // an assignment and select the matching option. The fake DOM follows the
-  // browser here so plugin code can use the standard API.
+  // linkedom 的 HTMLSelectElement.value 只有 getter，浏览器接受赋值并选中对应 option。
+  // 这里的假 DOM 与浏览器保持一致，插件代码可以直接使用标准 API。
   const select = window.HTMLSelectElement?.prototype;
   if (select) {
     Object.defineProperty(select, 'value', {
@@ -131,9 +130,20 @@ function backend() {
           folder.name = input.name;
           return { folder, notes: state.notes, folders: state.folders };
         }
-        case 'notes.folder.delete':
-          state.folders = state.folders.filter(folder => folder.id !== input.id);
-          return { removed: [input.id], notes: state.notes, folders: state.folders };
+        case 'notes.folder.delete': {
+          // 与真实账本一致：连同子孙文件夹一并移除，笔记内容保留并归入未归类。
+          const removed = new Set([input.id]);
+          let grew = true;
+          while (grew) {
+            grew = false;
+            for (const folder of state.folders) {
+              if (folder.parent_id && removed.has(folder.parent_id) && !removed.has(folder.id)) { removed.add(folder.id); grew = true; }
+            }
+          }
+          state.folders = state.folders.filter(folder => !removed.has(folder.id));
+          for (const note of state.notes) if (note.folder_id && removed.has(note.folder_id)) note.folder_id = null;
+          return { removed: [...removed], notes: state.notes, folders: state.folders };
+        }
         case 'notes.export':
           return { fileName: 'note.md', markdown: '---\n---\n', path: '/tmp/note.md' };
         case 'notes.refine':

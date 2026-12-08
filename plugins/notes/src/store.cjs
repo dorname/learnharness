@@ -17,6 +17,13 @@ const text = (value, label, limit) => {
   if (value.length > limit) fail(`${label} must be at most ${limit} characters.`);
   return value;
 };
+// 笔记正文允许是空串：界面上的「立即新建」先落一条空正文草稿，再由自动保存补齐。
+// 非空要求仍由工具层（save_note）自己把关，工具契约不受影响。
+const bodyText = (value, limit) => {
+  if (typeof value !== 'string') fail('Body must be a string.');
+  if (value.length > limit) fail(`Body must be at most ${limit} characters.`);
+  return value;
+};
 
 // 原子替换写：先写同目录临时文件并 fsync，再 rename 覆盖目标。
 // options.beforeRename 用于故障注入：注入点位于「临时文件已落盘」与「rename」之间，
@@ -130,7 +137,7 @@ function openStore(directory, options = {}) {
   }
   function createNote(input) {
     const title = text(input?.title, 'Title', TITLE_LIMIT).trim();
-    const body = text(input?.body, 'Body', BODY_LIMIT);
+    const body = bodyText(input?.body, BODY_LIMIT);
     const source = noteSource(input?.source);
     const folderId = input?.folder_id === undefined || input?.folder_id === null ? null : text(input.folder_id, 'Folder ID', 200);
     if (folderId && !folders().some(folder => folder.id === folderId)) fail('Folder not found.');
@@ -143,7 +150,7 @@ function openStore(directory, options = {}) {
     const current = note(id);
     const next = { ...current };
     if (patch.title !== undefined) next.title = text(patch.title, 'Title', TITLE_LIMIT).trim();
-    if (patch.body !== undefined) next.body = text(patch.body, 'Body', BODY_LIMIT);
+    if (patch.body !== undefined) next.body = bodyText(patch.body, BODY_LIMIT);
     if (patch.folder_id !== undefined) {
       if (patch.folder_id === null) next.folder_id = null;
       else {
