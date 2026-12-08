@@ -108,6 +108,22 @@ function createBackend(ctx, options = {}) {
     const notes = folderId === null ? state.notes : state.notes.filter(note => note.folder_id === folderId);
     return { notes, folders: state.folders };
   });
+  // 只读 RPC：查询来源会话是否仍在。
+  // 真实宿主的学习上下文（ctx.learning.getSession）只存在于后端上下文，
+  // 前端拿不到，因此会话存在性必须经本 RPC 查询，界面才能拦下已删除的会话。
+  register('notes.session.exists', async input => {
+    await alive();
+    const sessionId = typeof input?.session_id === 'string' ? input.session_id.trim() : '';
+    if (!sessionId) return { exists: false };
+    // 没有学习上下文的最小环境不做拦截判断，交由宿主导航处理。
+    if (typeof ctx.learning?.getSession !== 'function') return { exists: true };
+    try {
+      const session = await ctx.learning.getSession(sessionId);
+      return { exists: Boolean(session) };
+    } catch {
+      return { exists: false };
+    }
+  });
   registerWrite('notes.create', 'create', input => {
     const note = store.createNote({ title: input.title, body: input.body, source: input.source, folder_id: input.folderId ?? null });
     return { note, ...snapshot() };

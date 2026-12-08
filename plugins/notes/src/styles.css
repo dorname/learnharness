@@ -40,26 +40,12 @@
   min-height: 0;
 }
 
-/* 宽档：树与列表列封顶，编辑区占满余量。 */
-@container nt-root (min-width: 1100px) {
-  .nt-body {
-    grid-template-columns: minmax(180px, 240px) minmax(220px, 320px) minmax(280px, 1fr);
-  }
-}
-
-/* 中档：三列按约 0.83 : 1.1 : 1.9 的比例分配宽度。 */
-@container nt-root (min-width: 760px) {
-  .nt-body {
-    grid-template-columns: minmax(170px, 0.85fr) minmax(200px, 1.15fr) minmax(320px, 2fr);
-  }
-}
-
-/* 窄档：折排成两列——左列上放树（约 35% 高）、下放列表，
+/* 窄档（容器 < 760px）：折排成两列——左列上放树（约 35% 高）、下放列表，
    右列是通高的编辑区；三区都不出现横向滚动或静默裁切。 */
 @container nt-root (max-width: 759px) {
   .nt-body {
     grid-template-columns: clamp(210px, 38cqi, 260px) minmax(280px, 1fr);
-    grid-template-rows: 35% 1fr;
+    grid-template-rows: minmax(110px, 35%) minmax(0, 1fr);
   }
 
   .nt-tree {
@@ -75,6 +61,21 @@
   .nt-editor {
     grid-column: 2;
     grid-row: 1 / -1;
+  }
+}
+
+/* 中档（760px ≤ 容器 < 1100px）：三列按约 0.83 : 1.1 : 1.9 的比例分配宽度。
+   范围必须带上上界，否则会覆盖后面的宽档。 */
+@container nt-root (min-width: 760px) and (max-width: 1099px) {
+  .nt-body {
+    grid-template-columns: minmax(170px, 0.85fr) minmax(200px, 1.15fr) minmax(320px, 2fr);
+  }
+}
+
+/* 宽档（容器 ≥ 1100px）：树与列表列封顶，编辑区占满余量。 */
+@container nt-root (min-width: 1100px) {
+  .nt-body {
+    grid-template-columns: minmax(180px, 240px) minmax(220px, 320px) minmax(280px, 1fr);
   }
 }
 
@@ -150,9 +151,10 @@
   text-overflow: ellipsis;
 }
 
-/* 来源徽标与行菜单按钮不被时间列挤压。 */
+/* 来源徽标与行菜单按钮不被时间列挤压。
+   宿主控件挂在自己的 [data-plugin-ui-widget] 容器里，宿主不提供 .nt-button 类。 */
 .nt-item-meta .nt-badge,
-.nt-item-meta .nt-button {
+.nt-item-meta > [data-plugin-ui-widget] {
   flex-shrink: 0;
 }
 
@@ -236,6 +238,11 @@
   overflow-wrap: anywhere;
 }
 
+/* 树面板：左右内边距收紧，避免与宿主行自带的内边距叠加，把目录名挤成单个字母。 */
+.nt-tree {
+  padding: 4px 2px;
+}
+
 /* 树行：名称按钮占满余宽并单行省略，行菜单图标按钮固定在右侧同一行。 */
 .nt-tree-row {
   display: flex;
@@ -259,12 +266,23 @@
   text-overflow: ellipsis;
 }
 
+/* 选中态：字重与颜色都要盖过宿主行默认的 font-medium 500。 */
 .nt-tree-label-selected {
-  font-weight: 600;
+  font-weight: 700;
+  color: var(--foreground);
 }
 
-.nt-tree-row .nt-button {
+/* 行菜单是宿主控件：按宿主的 [data-plugin-ui-widget] 容器定位，不缩、不挤。 */
+.nt-tree-row > [data-plugin-ui-widget] {
   flex-shrink: 0;
+}
+
+/* 图标按钮收紧到 24px：给目录名让出槽位。 */
+.nt-tree-row > [data-plugin-ui-widget] button {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0;
 }
 
 /* 编辑区顶部的内联错误提示 */

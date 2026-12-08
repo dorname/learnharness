@@ -40,7 +40,7 @@ function fixture(options = {}) {
     registerTools(contribution) { toolFactories.push(contribution); return () => {}; },
     inference: options.inference ?? { catalog: async () => emptyCatalog, complete: async () => { throw new Error('no model'); } },
     events: { emit(topic, data) { events.push({ topic, data }); } },
-    learning: { directory: root },
+    learning: options.learning ?? { directory: root },
   };
   const backend = createBackend(ctx, { hooks: options.hooks });
   return {
@@ -493,4 +493,27 @@ reported(test, 'UT-S01-12', '后端 activate 契约', async () => {
     for (const fn of cleanups) fn();
     assert.ok(cleanups.length > 0, 'The backend must register at least one cleanup hook.');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// 会话存在性 RPC：规格未登记新的 reported 用例 ID，这里用普通 test() 覆盖，
+// 不写入 OpenLogos 结果文件，22 条 reported ID 保持不变。
+test('notes.session.exists 按学习上下文判定会话存在性', async () => {
+  const h = fixture({ learning: { getSession: async id => (id === 'sess-live' ? { id } : null) } });
+  try {
+    assert.deepEqual(await h.call('notes.session.exists', { session_id: 'sess-live' }), { exists: true });
+    assert.deepEqual(await h.call('notes.session.exists', { session_id: 'sess-gone' }), { exists: false });
+    assert.deepEqual(await h.call('notes.session.exists', { session_id: '' }), { exists: false });
+  } finally { h.close(); }
+
+  // 没有学习上下文的最小环境不做拦截判断，交由宿主导航处理
+  const minimal = fixture();
+  try {
+    assert.deepEqual(await minimal.call('notes.session.exists', { session_id: 'sess-any' }), { exists: true });
+  } finally { minimal.close(); }
+
+  // 查询抛错时按会话已消失处理，界面据此拦下回跳
+  const failing = fixture({ learning: { getSession: async () => { throw new Error('session lookup failed'); } } });
+  try {
+    assert.deepEqual(await failing.call('notes.session.exists', { session_id: 'sess-any' }), { exists: false });
+  } finally { failing.close(); }
 });

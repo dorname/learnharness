@@ -134,9 +134,6 @@ async function setup(options: { autosaveDelayMs?: number; sessions?: string[] } 
 			openView(id: string) { navCalls.openView.push(id); },
 			openSession(id: string) { navCalls.openSession.push(id); },
 		},
-		learning: {
-			getSession(id: string) { return knownSessions.has(id) ? { id, title: `Session ${id}` } : null; },
-		},
 		async call(operation: string, input?: unknown) {
 			const handler = handlers.get(operation);
 			if (!handler) throw new Error(`Unknown operation: ${operation}`);
@@ -196,6 +193,11 @@ async function setup(options: { autosaveDelayMs?: number; sessions?: string[] } 
 		registerInstructions() { return () => {}; },
 		registerTools() { return () => {}; },
 		inference,
+		// 学习上下文只存在于后端上下文（与真实宿主 PluginBackendContext 一致）：
+		// 前端没有 learning，会话存在性经 notes.session.exists 只读 RPC 查询。
+		learning: {
+			getSession(id: string) { return knownSessions.has(id) ? { id, title: `Session ${id}` } : null; },
+		},
 		events: { emit(topic: string, data?: unknown) { for (const listener of notifications) listener({ pluginId: "notes", topic, data }); } },
 	});
 
@@ -892,13 +894,17 @@ reported(it, "ST-S01-08", "真实宿主界面：组织与检索", async () => {
 		// 7) 本地搜索：标题与正文都参与不区分大小写的匹配。
 		const search = container.querySelector<HTMLInputElement>(".nt-search");
 		assert.ok(search, "The search box is missing.");
-		search!.value = "RULE OF";
-		search!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-		await act(async () => { await flush(); });
+		await act(async () => {
+			search!.value = "RULE OF";
+			search!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+			await flush();
+		});
 		assert.deepEqual(titles(), ["Rule of the day"], "The search must match the title.");
-		search!.value = "nothing here";
-		search!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-		await act(async () => { await flush(); });
+		await act(async () => {
+			search!.value = "nothing here";
+			search!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+			await flush();
+		});
 		assert.deepEqual(titles(), [], "The search must filter the list.");
 		const clear = findButton(container, "Clear filters");
 		assert.ok(clear, "The clear-filters button is missing.");
@@ -1086,6 +1092,14 @@ reported(it, "ST-S01-08", "真实宿主界面：组织与检索", async () => {
 		assert.match(styles, /\.nt-item-time[^{]*\{[^}]*text-overflow:\s*ellipsis/s, "The list time column must truncate with an ellipsis.");
 		assert.match(styles, /\.nt-tree-label[^{]*\{[^}]*text-overflow:\s*ellipsis/s, "The tree row name must truncate with an ellipsis.");
 		assert.match(styles, /\.nt-tree-row[^{]*\{[^}]*display:\s*flex/s, "The tree row must lay the name and the row menu out horizontally.");
+		// 三档范围必须互斥：中档带上界，宽档才不会被中档覆盖成死代码。
+		assert.match(styles, /@container\s+nt-root\s*\(\s*min-width:\s*760px\s*\)\s*and\s*\(\s*max-width:\s*1099px\s*\)/, "The medium tier must be bounded so it cannot override the wide tier.");
+		assert.match(styles, /grid-template-rows:\s*minmax\(110px,\s*35%\)\s*minmax\(0,\s*1fr\)/, "The narrow tier must keep a minimum tree row height.");
+		// 宿主控件挂在自己的 [data-plugin-ui-widget] 容器里：样式必须命中它，
+		// 不能再用宿主根本不提供的 .nt-button 类。
+		assert.match(styles, /\.nt-item-meta\s*>\s*\[data-plugin-ui-widget\]/, "The list row menu must be styled through the host widget container.");
+		assert.match(styles, /\.nt-tree-row\s*>\s*\[data-plugin-ui-widget\]/, "The tree row menu must be styled through the host widget container.");
+		assert.doesNotMatch(styles, /\.nt-item-meta\s+\.nt-button|\.nt-tree-row\s+\.nt-button/, "The stylesheet must not keep the dead .nt-button selectors.");
 
 		assert.deepEqual(h.runtimeErrors, [], "The host reported plugin UI errors.");
 	} finally {

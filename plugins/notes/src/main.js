@@ -471,7 +471,8 @@ export function activate(ctx, options = {}) {
             }, { signal: viewSignal }),
           }, { signal });
           container.append(row);
-          return () => { menuButton.dispose(); };
+          // 清理回调：释放行菜单控件，并把本行 DOM 一并摘掉（宿主重绘时不会留下孤儿节点）。
+          return () => { menuButton.dispose(); row.remove(); };
         },
         // 计数列：本文件夹及其全部子孙文件夹里的真实笔记总数。
         cells: { count: String(noteCount(folder.id, state)) },
@@ -914,14 +915,12 @@ export function activate(ctx, options = {}) {
       }
       metaSlot.replaceChildren(meta);
     }
-    // 来源会话是否仍然存在：宿主提供查询能力时以它为准；
-    // 宿主没有该能力时不在这里下结论，交由宿主的导航处理。
+    // 来源会话是否仍然存在：经后端只读 RPC 查询。
+    // 真实宿主的学习上下文只在后端上下文上，前端没有 learning，必须问后端。
     async function sessionExists(sessionId) {
-      const getSession = ctx.learning?.getSession;
-      if (typeof getSession !== 'function') return true;
       try {
-        const session = await getSession(sessionId);
-        return Boolean(session);
+        const result = await ctx.call('notes.session.exists', { session_id: sessionId });
+        return Boolean(result?.exists);
       } catch {
         return false;
       }

@@ -86,7 +86,7 @@ function createDocument() {
 }
 
 function backend() {
-  const state = { notes: [], folders: [] };
+  const state = { notes: [], folders: [], sessions: null };
   let counter = 0;
   const now = () => new Date().toISOString();
   // 排序口径与真实后端一致：updated_at 倒序，时间相同保持账本顺序。
@@ -154,6 +154,9 @@ function backend() {
         }
         case 'notes.export':
           return { fileName: 'note.md', markdown: '---\n---\n', path: '/tmp/note.md' };
+        case 'notes.session.exists':
+          // 会话存在性：state.sessions 为会话 ID 集合时按集合判定，未配置时一律放行。
+          return { exists: state.sessions ? state.sessions.has(input?.session_id) : true };
         case 'notes.refine':
           return { id: input.id, original: 'Original body.', refined: 'Refined body.' };
         default:
