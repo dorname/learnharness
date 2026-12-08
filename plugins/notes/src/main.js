@@ -145,6 +145,10 @@ export function activate(ctx, options = {}) {
   let autosaveTimer = null;
   // 需要聚焦编辑区的笔记 id：跨入口的「立即新建」用它把焦点交给编辑区。
   let focusTarget = null;
+  // 弹窗关闭后仍要把焦点交回编辑区的笔记 id：
+  // 宿主的 HostDialog 在弹窗卸载时会排入 setTimeout(restoreFocus) 把焦点抢回打开者，
+  // 插件必须记下这条笔记，等宿主把焦点抢走之后再把焦点交回编辑区。
+  let focusAfterDialog = null;
   // 当前编辑区的标题输入框：自动补全落库后要把它同步成补全结果。
   let editorTitleInput = null;
   // 离开/切换流程进行中：进行中的重复触发一律忽略。
@@ -575,11 +579,17 @@ export function activate(ctx, options = {}) {
           source: { kind: 'session', session_id: String(view?.sessionId ?? ''), message_id: excerpt.messageId, session_title: sessionTitle, captured_text: body.value },
         });
         if (ds.aborted) return;
+        // 先关闭捕获对话框，再切换选中笔记并广播：
+        // 宿主 HostDialog 在弹窗卸载时排入 setTimeout(restoreFocus)，
+        // 若编辑区先拿到焦点，宿主会把焦点抢回打开者（焦点在弹窗关闭后丢失）。
+        // 先卸载弹窗，编辑区的聚焦就会落在宿主的焦点交接之前。
+        close();
+        if (ctx.signal.aborted) return;
         // 先切换选中笔记再广播：详情区（溯源栏、编辑区）必须渲染刚捕获的这条笔记。
         selectedNoteId = created.note.id;
-        if (open) { editing = true; focusTarget = created.note.id; }
+        // 打开笔记库时记下「弹窗关闭后仍要把焦点交回编辑区」的笔记。
+        if (open) { editing = true; focusTarget = created.note.id; focusAfterDialog = created.note.id; }
         publish({ notes: created.notes, folders: created.folders });
-        close();
         // 打开笔记库由宿主导航负责：插件自己不切换视图。
         if (open) ctx.app.openView?.('library');
       };
@@ -724,6 +734,8 @@ export function activate(ctx, options = {}) {
     // 不动标题框、操作条与正文编辑区（重绘隔离规则不变）。
     const metaSlot = el('div', 'nt-meta-slot');
     let metaScope = null, metaWidgets = [], metaSignature = null;
+    // 弹窗关闭后的焦点交接定时器：等宿主卸载捕获弹窗后再把焦点交回编辑区。
+    let focusTimer = null;
 
     // 搜索框：按标题、正文与来源会话标题不区分大小写匹配。
     const searchInput = el('input', 'nt-search');
@@ -931,6 +943,35 @@ export function activate(ctx, options = {}) {
       editorRoot.setAttribute('tabindex', '-1');
       editorRoot.focus?.();
     }
+    // 弹窗关闭后的焦点交接：宿主 HostDialog 在弹窗卸载时排入 setTimeout(restoreFocus)，
+    // 会把焦点从编辑区抢回打开者（真实场景里打开者是 document.body）。
+    // 这里等弹窗真正卸载后再把焦点交回编辑区：
+    // 早于宿主回焦时由 focusin 推进 focusRevision 让宿主放弃回焦，
+    // 晚于宿主回焦时把被抢走的焦点拿回来；第二拍兜底再确认一次。
+    function scheduleDialogFocusHandoff(noteId) {
+      if (focusTimer) { clearTimeout(focusTimer); focusTimer = null; }
+      let attempts = 0;
+      const handoff = () => {
+        focusTimer = null;
+        if (signal.aborted || selectedNoteId !== noteId) return;
+        const doc = editorRoot.ownerDocument ?? globalThis.document;
+        // 弹窗还在 DOM 里：等 React 完成卸载再继续（最多 10 拍）。
+        if (doc?.querySelector?.('[data-plugin-ui-dialog]') && attempts < 10) {
+          attempts += 1;
+          focusTimer = setTimeout(handoff, 0);
+          return;
+        }
+        focusEditor();
+        // 兜底：宿主的 restoreFocus 若晚于本次聚焦落地，焦点仍会被抢走。
+        focusTimer = setTimeout(() => {
+          focusTimer = null;
+          if (signal.aborted || selectedNoteId !== noteId) return;
+          const target = editing ? editorArea : editorRoot;
+          if (doc?.activeElement !== target) focusEditor();
+        }, 0);
+      };
+      focusTimer = setTimeout(handoff, 0);
+    }
     function renderEditor(state) {
       const note = selectedNote(state);
       const key = note ? `${note.id}:${editing ? 'edit' : 'read'}` : 'empty';
@@ -947,6 +988,8 @@ export function activate(ctx, options = {}) {
         }
         return;
       }
+      // 换 key 重建：上一轮的焦点交接定时器作废（目标笔记或视图都已变化）。
+      if (focusTimer) { clearTimeout(focusTimer); focusTimer = null; }
       // 重建前释放上一轮编辑区挂载的全部控件，并中止编辑区子 AbortController，
       // 杜绝切换笔记或切换编辑/预览时残留宿主 portal 控件。
       for (const handle of editorWidgets.splice(0)) handle.dispose();
@@ -1040,16 +1083,20 @@ export function activate(ctx, options = {}) {
         editorArea = area;
         pane.append(area);
         // 选中即聚焦：编辑态把焦点交给正文输入框。
-        if (focusTarget === note.id) { focusTarget = null; area.focus?.(); }
+        if (focusTarget === note.id) { focusTarget = null; focusEditor(); }
       } else {
         markdownHandle = widget(ctx.ui.mountMarkdown(pane, { text: bodyOf(note) }, { signal: editorSignal }), editorSignal);
         editorWidgets.push(markdownHandle);
         // 预览态没有输入框：焦点交给编辑区容器（可编程聚焦，不进 Tab 序列）。
         if (focusTarget === note.id) {
           focusTarget = null;
-          editorRoot.setAttribute('tabindex', '-1');
-          editorRoot.focus?.();
+          focusEditor();
         }
+      }
+      // 捕获弹窗刚关闭：把焦点交接排到宿主 restoreFocus 之后，焦点不会被抢回打开者。
+      if (focusAfterDialog === note.id) {
+        focusAfterDialog = null;
+        scheduleDialogFocusHandoff(note.id);
       }
       // 重建编辑区时草稿与账本不一致：显示未保存并安排自动保存，不谎报已保存。
       if (dirtyFor(note.id)) { saveState = 'unsaved'; renderSaveState(); scheduleAutosave(); }
@@ -1094,6 +1141,8 @@ export function activate(ctx, options = {}) {
       scope.abort();
       // 卸载前清理自动保存定时器，并把未保存改动写回账本。
       if (autosaveTimer) { clearTimeout(autosaveTimer); autosaveTimer = null; }
+      // 焦点交接定时器同样要清理：卸载后不得再去聚焦已销毁的编辑区。
+      if (focusTimer) { clearTimeout(focusTimer); focusTimer = null; }
       void persistDraft(selectedNoteId, { silent: true });
       disposeMeta();
       render = () => {}; renderSaveState = () => {}; showEditorError = () => {}; syncEditorDraft = () => {}; clearEditorError = () => {};

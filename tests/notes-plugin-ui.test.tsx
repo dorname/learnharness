@@ -61,6 +61,28 @@ function findButton(root: ParentNode, text: string): HTMLButtonElement | undefin
 	return [...root.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent?.trim() === text);
 }
 
+// linkedom 的 DOM 节点带着双向引用，React 渲染后又挂着 Fiber：
+// node:assert 比较失败时会对它们做 util.inspect，可能吃爆内存（14.3GB OOM SIGKILL）。
+// 节点身份断言一律走 assertSameNode / assertDifferentNode：只输出精简描述，不碰节点本身。
+function describeNode(node: unknown): string {
+	if (!node || typeof node !== "object") return String(node);
+	const element = node as { tagName?: unknown; id?: unknown; className?: unknown };
+	const tag = typeof element.tagName === "string" ? element.tagName.toLowerCase() : "node";
+	const id = typeof element.id === "string" && element.id ? `#${element.id}` : "";
+	const className = typeof element.className === "string" && element.className.trim()
+		? `.${element.className.trim().split(/\s+/).join(".")}`
+		: "";
+	return `${tag}${id}${className}`;
+}
+
+function assertSameNode(actual: unknown, expected: unknown, message: string) {
+	assert.ok(actual === expected, `${message} (actual=${describeNode(actual)}, expected=${describeNode(expected)})`);
+}
+
+function assertDifferentNode(actual: unknown, other: unknown, message: string) {
+	assert.ok(actual !== other, `${message} (both=${describeNode(actual)})`);
+}
+
 function keyEvent(window: { Event: typeof Event }, init: { key: string; ctrlKey?: boolean; metaKey?: boolean }) {
 	// linkedom 没有 KeyboardEvent，用普通 Event 补齐键盘属性即可覆盖插件的处理路径。
 	const event = new window.Event("keydown", { bubbles: true, cancelable: true }) as Event & { key: string; ctrlKey: boolean; metaKey: boolean };
@@ -250,7 +272,7 @@ reported(it, "ST-S01-07", "真实宿主界面：撰写与保存", async () => {
 		assert.equal(notes[0]!.body, "");
 		const area = container.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
 		assert.ok(area, "The immediate new note must open the editor.");
-		assert.equal(dom.document.activeElement, area, "The editor must take the focus after an immediate new note.");
+		assertSameNode(dom.document.activeElement, area, "The editor must take the focus after an immediate new note.");
 
 		// 2) 输入即进入未保存状态；停顿后自动保存，标题按正文首个非空行补全。
 		const draft = "# Fractions\nA half plus a half is one.";
@@ -309,7 +331,7 @@ reported(it, "ST-S01-07", "真实宿主界面：撰写与保存", async () => {
 		live.value = pending;
 		live.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
 		live.focus();
-		assert.equal(dom.document.activeElement, live, "The editor must hold the focus before the background refresh.");
+		assertSameNode(dom.document.activeElement, live, "The editor must hold the focus before the background refresh.");
 		await act(async () => {
 			// 模拟另一个窗口写入：真实后端广播 notes-changed，前端收到通知后后台刷新
 			await h.handlers.get("notes.create")!({ title: "Other window", body: "Background write.", source: { kind: "manual" } });
@@ -317,8 +339,8 @@ reported(it, "ST-S01-07", "真实宿主界面：撰写与保存", async () => {
 		});
 		const after = container.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
 		assert.ok(after, "The editor disappeared after the background refresh.");
-		assert.equal(after, live, "A background refresh must not rebuild the editor textarea.");
-		assert.equal(dom.document.activeElement, after, "A background refresh must not steal the focus.");
+		assertSameNode(after, live, "A background refresh must not rebuild the editor textarea.");
+		assertSameNode(dom.document.activeElement, after, "A background refresh must not steal the focus.");
 		assert.equal(after!.value, pending, "A background refresh must not drop the unsaved draft.");
 		assert.equal((await h.readNotes()).length, 2);
 
@@ -547,7 +569,7 @@ reported(it, "ST-S01-07", "真实宿主界面：撰写与保存", async () => {
 			const row5 = [...c5.querySelectorAll<HTMLElement>(".nt-item-title")].find(node => node.textContent?.trim() === "Fractions");
 			assert.ok(row5, "The note row is missing.");
 			await act(async () => { row5!.click(); await flush(); });
-			assert.equal(h5.dom.document.activeElement, c5.querySelector(".nt-editor-textarea"), "Selecting a note must move the focus into the editor.");
+			assertSameNode(h5.dom.document.activeElement, c5.querySelector(".nt-editor-textarea"), "Selecting a note must move the focus into the editor.");
 		} finally {
 			await h5.dispose();
 		}
@@ -730,18 +752,18 @@ reported(it, "ST-S01-07", "真实宿主界面：撰写与保存", async () => {
 			await act(async () => { olderRow9!.click(); await flush(); });
 			const area9 = c9.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
 			assert.ok(area9, "A fresh instance must open the selected note in edit mode.");
-			assert.equal(h9.dom.document.activeElement, area9, "A fresh instance must focus the editor when a note is selected.");
+			assertSameNode(h9.dom.document.activeElement, area9, "A fresh instance must focus the editor when a note is selected.");
 
 			// 点击已选中的行：焦点回到编辑区（不走离开流程，也不重建编辑区）。
 			const search9 = c9.querySelector<HTMLInputElement>(".nt-search");
 			assert.ok(search9, "The search box is missing.");
 			await act(async () => { search9!.focus(); });
-			assert.equal(h9.dom.document.activeElement, search9, "The search box must take the focus.");
+			assertSameNode(h9.dom.document.activeElement, search9, "The search box must take the focus.");
 			const olderRow9b = [...c9.querySelectorAll<HTMLElement>(".nt-item-title")].find(node => node.textContent?.trim() === "Older");
 			assert.ok(olderRow9b, "The older note row is missing.");
 			await act(async () => { olderRow9b!.click(); await flush(); });
-			assert.equal(h9.dom.document.activeElement, area9, "Clicking the selected note row must return the focus to the editor.");
-			assert.equal(c9.querySelector<HTMLTextAreaElement>(".nt-editor-textarea"), area9, "Clicking the selected note row must not rebuild the editor.");
+			assertSameNode(h9.dom.document.activeElement, area9, "Clicking the selected note row must return the focus to the editor.");
+			assertSameNode(c9.querySelector<HTMLTextAreaElement>(".nt-editor-textarea"), area9, "Clicking the selected note row must not rebuild the editor.");
 
 			// 编辑较早的笔记并保存：它浮到列表首位，归属栏的更新时间同步刷新。
 			const notes9Before = await h9.readNotes();
@@ -1042,7 +1064,7 @@ reported(it, "ST-S01-08", "真实宿主界面：组织与检索", async () => {
 			const selectAfter2 = c2.querySelector<HTMLSelectElement>(".nt-editor .nt-folder-select");
 			assert.ok(selectAfter2, "The provenance folder select is missing after the move.");
 			assert.equal(selectAfter2!.value, folders2[0]!.id, "The provenance folder select must show the new folder.");
-			assert.notEqual(selectAfter2, selectBefore2, "Moving the current note must rebuild the provenance controls.");
+			assertDifferentNode(selectAfter2, selectBefore2, "Moving the current note must rebuild the provenance controls.");
 			// 移动只改归属、不改内容：归属栏的更新时间必须与账本一致，不得被移动无谓前移。
 			const movedNote2 = (await h2.readNotes()).find(note => note.title === "Movable note");
 			assert.ok(movedNote2, "The moved note must still exist.");
@@ -1071,7 +1093,7 @@ reported(it, "ST-S01-08", "真实宿主界面：组织与检索", async () => {
 				await flush();
 			});
 			await act(async () => { await waitFor(() => c2.querySelectorAll(".nt-item").length === 2); });
-			assert.equal(c2.querySelector<HTMLSelectElement>(".nt-editor .nt-folder-select"), selectStable2, "A refresh that does not change the ownership data must not rebuild the provenance controls.");
+			assertSameNode(c2.querySelector<HTMLSelectElement>(".nt-editor .nt-folder-select"), selectStable2, "A refresh that does not change the ownership data must not rebuild the provenance controls.");
 			assert.deepEqual(h2.runtimeErrors, [], "The host reported plugin UI errors.");
 		} finally {
 			await h2.dispose();
@@ -1280,6 +1302,9 @@ reported(it, "ST-S01-09", "真实宿主界面：捕获、AI 整理与导出", as
 		assert.equal(h.navCalls.openView.length, openViewBefore9, "Save note must stay in the current session.");
 
 		// 10) 「Save & open in Notes」：落库、经宿主导航打开笔记库，新笔记选中、编辑态并聚焦。
+		// 真实场景里焦点停在永不卸载的 document.body 上（弹窗的 opener 就是它）：
+		// 宿主 HostDialog 关闭弹窗时会排入 setTimeout(restoreFocus) 把焦点抢回 body。
+		h.dom.document.body.focus();
 		await act(async () => {
 			capture!.run({ surface: "session", placement: "top-bar", view: { sessionId: "sess-1", kind: "teaching", title: "Fractions lesson", transcript: [{ id: "m-8", role: "assistant", parts: [{ type: "text", text: "assistant body" }] }] } } as never);
 			await flush();
@@ -1292,7 +1317,9 @@ reported(it, "ST-S01-09", "真实宿主界面：捕获、AI 整理与导出", as
 		assert.ok(selected9.includes("Fractions lesson"), "The captured note must be the selected one in the library.");
 		const area9 = container.querySelector<HTMLTextAreaElement>(".nt-editor-textarea");
 		assert.ok(area9, "The captured note must open in edit mode.");
-		assert.equal(h.dom.document.activeElement, area9, "The captured note must take the focus in the editor.");
+		// 跨过宿主的 restoreFocus 宏任务再断言：焦点必须仍然留在编辑区，不能被抢回 body。
+		await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)); });
+		assertSameNode(h.dom.document.activeElement, area9, "The captured note must take the focus in the editor.");
 
 		// 11) 落库失败：对话框保留、给出错误、不跳转。
 		h.failCreate(new Error("Ledger is read-only."));
