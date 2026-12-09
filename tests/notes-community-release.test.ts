@@ -51,9 +51,16 @@ const stubInference = {
 	stream: async function* () { throw new Error("Unexpected inference call in the community release test"); },
 } as unknown as PluginInference;
 
-/** 临时目录：所有测试数据只写系统临时目录，绝不触碰仓库。 */
-function makeTempDirectory(prefix: string): string {
-	return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+/**
+ * 临时目录：所有测试数据只写系统临时目录，绝不触碰仓库。
+ * 目录在用例结束时由 t.after 清理，避免每次运行向系统临时目录遗留几十 MiB。
+ */
+function makeTempDirectory(t: TestContext, prefix: string): string {
+	const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	t.after(() => {
+		fs.rmSync(directory, { recursive: true, force: true });
+	});
+	return directory;
 }
 
 /** 把一份新鲜 dist 复制到指定目录，用于构造「伪 dist」。 */
@@ -171,7 +178,7 @@ type PackagedRelease = {
 
 /** 社区安装链夹具：真实宿主 + 真实目录服务 + 注入的 fake fetch（全程禁止真实网络）。 */
 function communityFixture(t: TestContext, options: { withCore?: boolean } = {}) {
-	const root = makeTempDirectory("lh-notes-community-");
+	const root = makeTempDirectory(t, "lh-notes-community-");
 	const directory = path.join(root, "plugins");
 	const coreDirectory = path.join(root, "core-plugins");
 	const coreDataDirectory = path.join(root, "core-plugin-data");
@@ -376,7 +383,7 @@ reported(test, "UT-S02-02", "ZIP 原始结构字段确定", async () => {
 	assert.equal(expectedOffset, centralOffset, "The central directory must start right after the data area.");
 });
 
-reported(test, "UT-S02-03", "包内 manifest 仅 id 被改写", async () => {
+reported(test, "UT-S02-03", "包内 manifest 仅 id 被改写", async t => {
 	const sourceManifestPath = path.join(pluginRoot, "manifest.json");
 	const corePluginsPath = path.join(repositoryRoot, "core-plugins.json");
 	const before = {
@@ -385,7 +392,7 @@ reported(test, "UT-S02-03", "包内 manifest 仅 id 被改写", async () => {
 	};
 
 	// 以子进程运行打包器命令行：--dist 与 --out 都指向系统临时目录。
-	const output = makeTempDirectory("lh-notes-manifest-out-");
+	const output = makeTempDirectory(t, "lh-notes-manifest-out-");
 	const result = runPackager(["--dist", sharedNotesDist, "--out", output]);
 	assert.equal(result.status, 0, `The packager must succeed: ${result.stderr}`);
 
@@ -417,8 +424,8 @@ reported(test, "UT-S02-03", "包内 manifest 仅 id 被改写", async () => {
 	assert.ok(!registered.includes(releaseConfig.id), "core-plugins.json must not register the community id.");
 });
 
-reported(test, "UT-S02-04", "字节级可复现", async () => {
-	const parent = makeTempDirectory("lh-notes-repro-");
+reported(test, "UT-S02-04", "字节级可复现", async t => {
+	const parent = makeTempDirectory(t, "lh-notes-repro-");
 	const outputs = ["first", "second", "third"].map(name => path.join(parent, name));
 	// 第 3 次之前改写全部产物的 mtime：产物字节不得随文件时间变化。
 	for (const name of fs.readdirSync(sharedNotesDist)) {
@@ -509,8 +516,8 @@ reported(test, "UT-S02-06", "包内 manifest 经宿主校验器裁决", async ()
 	);
 });
 
-reported(test, "UT-S02-07", "不安全输入被拒", async () => {
-	const parent = makeTempDirectory("lh-notes-unsafe-");
+reported(test, "UT-S02-07", "不安全输入被拒", async t => {
+	const parent = makeTempDirectory(t, "lh-notes-unsafe-");
 	const cases: { name: string; build: (dist: string) => void; reason: RegExp }[] = [
 		{
 			name: "符号链接文件",
@@ -564,8 +571,9 @@ reported(test, "UT-S02-07", "不安全输入被拒", async () => {
 		},
 	];
 
-	for (const item of cases) {
-		const dist = copyDist(path.join(parent, item.name.replace(/[^a-z]+/gi, "-")));
+	for (const [index, item] of cases.entries()) {
+		// 目录名带序号：中文名折算后可能重复（「符号链接文件」「assets/ 以外的子目录」「空目录」都折算成 "-"）。
+		const dist = copyDist(path.join(parent, `${index}-${item.name.replace(/[^a-z]+/gi, "-")}`));
 		item.build(dist);
 		assert.throws(() => packageCommunity({ dist, config: releaseConfig }), item.reason, `The packager must reject: ${item.name}`);
 	}
@@ -578,10 +586,17 @@ reported(test, "UT-S02-07", "不安全输入被拒", async () => {
 	assert.notEqual(run.status, 0, "The packager must fail with a non-zero exit code.");
 	assert.match(run.stderr, /must not be "data"/, "The standard error must explain the violation.");
 	assert.ok(!fs.existsSync(output) || fs.readdirSync(output).length === 0, "The failed run must not leave any file behind.");
+
+	// 命令行再追加一例：--dist 指向不存在的目录 → 非零退出、stderr 含先构建提示。
+	const missingOutput = path.join(parent, "missing-dist-out");
+	const missingRun = runPackager(["--dist", path.join(parent, "missing-dist"), "--out", missingOutput]);
+	assert.notEqual(missingRun.status, 0, "The packager must fail when the build output directory is missing.");
+	assert.match(missingRun.stderr, /Run "npm --prefix plugins\/notes run build" first\./, "The standard error must tell the user to build the plugin first.");
+	assert.ok(!fs.existsSync(missingOutput) || fs.readdirSync(missingOutput).length === 0, "The failed run must not leave any file behind.");
 });
 
-reported(test, "UT-S02-08", "尺寸限额", async () => {
-	const parent = makeTempDirectory("lh-notes-limits-");
+reported(test, "UT-S02-08", "尺寸限额", async t => {
+	const parent = makeTempDirectory(t, "lh-notes-limits-");
 
 	// ① 单文件超过 16 MiB。
 	const oversized = copyDist(path.join(parent, "oversized"));
@@ -662,12 +677,35 @@ reported(test, "ST-S02-03", "与核心 notes 并存", async t => {
 	const afterCoreDisabled = host.agentContributions({ chatId: "chat-teacher", agent: "teacher" }, []);
 	assert.deepEqual(afterCoreDisabled.tools.map(tool => tool.name), ["save_note"], "The community plugin must now own save_note.");
 	assert.equal(host.list().find(plugin => plugin.id === "notes-community")?.error, undefined, "The recovered loadout must clear the warning.");
+
+	// 末步直接证据：核心版停用期间执行 save_note，新笔记只能落在社区版的账本里。
+	const communitySaved = await afterCoreDisabled.tools[0]!.execute("call-2", { title: "Community note via tool", body: "Community note via tool body" }, undefined) as { isError?: boolean };
+	assert.notEqual(communitySaved.isError, true, "The community plugin must own the save_note tool.");
+	const communityFinal = await host.call("notes-community", "notes.list", {}) as { notes: { title: string }[] };
+	assert.equal(communityFinal.notes.length, 2, "The community plugin must receive the new note.");
+	assert.ok(
+		communityFinal.notes.some(note => note.title === "Community note via tool"),
+		"The new note must appear in the community plugin's list.",
+	);
+
+	// 核心版的列表不变：重新启用核心版后查看，仍是原来那一条。
+	await host.setEnabled("notes", true);
+	const coreFinal = await host.call("notes", "notes.list", {}) as { notes: { title: string }[] };
+	assert.equal(coreFinal.notes.length, 1, "The core plugin's note list must stay unchanged.");
+	assert.equal(coreFinal.notes[0]!.title, "Core note", "The core plugin must keep its own note.");
 });
 
 reported(test, "ST-S02-04", "不合规包被宿主拒绝且不留文件", async t => {
 	const fixture = communityFixture(t);
 	const { host } = fixture;
 	await host.setCommunityEnabled(true);
+
+	// 不留文件检查：三个情形各自结束后，插件目录与宿主列表里都不得出现该插件。
+	const assertNoLeftovers = () => {
+		assert.ok(!fs.existsSync(path.join(fixture.directory, "notes-community")), "No plugin directory may be left behind.");
+		assert.ok(!host.list().some(plugin => plugin.id === "notes-community"), "The rejected plugin must not appear in the host.");
+	};
+	assertNoLeftovers();
 
 	// A：Release 资产换为未经 id 改写的包（包内 id 仍是 notes）。
 	const compliant = packageRelease();
@@ -683,6 +721,7 @@ reported(test, "ST-S02-04", "不合规包被宿主拒绝且不留文件", async 
 	assert.equal(rejected.status, 409, "A package with the wrong plugin id must be rejected.");
 	assert.match(rejected.body.error ?? "", /Cannot install this package/);
 	assert.match(rejected.body.error ?? "", /No plugin files changed/);
+	assertNoLeftovers();
 
 	// B：合规资产，但 listing 的校验和被改。
 	fixture.setAsset(compliant.zip);
@@ -690,14 +729,12 @@ reported(test, "ST-S02-04", "不合规包被宿主拒绝且不留文件", async 
 	const mismatch = await fixture.install();
 	assert.equal(mismatch.status, 409, "A checksum mismatch must be rejected.");
 	assert.match(mismatch.body.error ?? "", /does not match the catalog checksum/);
+	assertNoLeftovers();
 
 	// C：listing 的 ID 改为核心保留 ID：整个 feed 不可解析。
 	fixture.setListing({ ...compliant.listing, id: "notes" } as ReleaseListing);
 	const browse = await fixture.browse();
 	assert.equal(browse.status, 503, "A listing with a reserved id must make the catalog unavailable.");
 	assert.match(JSON.stringify(browse.body), /The community plugin catalog is unavailable/);
-
-	// 三种情形之后都不得留下插件文件。
-	assert.ok(!fs.existsSync(path.join(fixture.directory, "notes-community")), "No plugin directory may be left behind.");
-	assert.ok(!host.list().some(plugin => plugin.id === "notes-community"), "The rejected plugin must not appear in the host.");
+	assertNoLeftovers();
 });

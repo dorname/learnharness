@@ -23,6 +23,9 @@ const FORBIDDEN_SECRET = /^(\.env($|\.)|auth\.json($|\.)|.*-credentials\.json$)/
 const FORBIDDEN_SUFFIX = /\.(ts|tsx)$/;
 const FORBIDDEN_MANIFEST = /^(package|package-lock)\.json$/;
 
+// 先构建提示：dist 缺失或为空时，提示用户先构建插件。
+const BUILD_HINT = 'Run "npm --prefix plugins/notes run build" first.';
+
 // ZIP 写入的固定字段（功能规格 §4.4）。
 const VERSION_NEEDED = 20;
 const VERSION_MADE_BY = 0x0314;
@@ -67,7 +70,7 @@ function assertSafeMemberPath(name) {
 function collectMembers(dist) {
 	let stat;
 	try { stat = fs.lstatSync(dist); }
-	catch { throw new Error(`The build output directory does not exist: ${dist}`); }
+	catch { throw new Error(`The build output directory does not exist: ${dist}. ${BUILD_HINT}`); }
 	if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`The build output must be a real directory: ${dist}`);
 
 	const members = [];
@@ -93,7 +96,7 @@ function collectMembers(dist) {
 		}
 	};
 	walk("");
-	if (!members.length) throw new Error(`The build output directory is empty: ${dist}`);
+	if (!members.length) throw new Error(`The build output directory is empty: ${dist}. ${BUILD_HINT}`);
 	return members;
 }
 
