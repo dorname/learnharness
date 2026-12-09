@@ -12,6 +12,7 @@ import type { PluginAgentService } from "../src/core/plugin-agents.ts";
 import type { ModelCatalogResponse } from "../src/core/contracts/models.ts";
 import type { PluginLearningData, PluginNotification } from "../src/core/plugins.ts";
 import type { PluginWorkerService } from "../src/core/plugin-workers.ts";
+import { buildNotesDist } from "./notes-build.ts";
 
 const require = createRequire(import.meta.url);
 // OpenLogos 上报器：与插件包内用例共用同一份结果文件（logos/resources/verify/test-results.jsonl）。
@@ -21,6 +22,10 @@ const { reported } = require("../plugins/notes/tests/reporter.cjs") as {
 
 // 仓库根目录：从测试文件位置推导，不依赖进程工作目录。
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+// 插件构建产物：模块加载时在系统临时目录新鲜构建一次，
+// 不再读取工作区的 plugins/notes/dist（干净检出下工作区可能根本没有它）。
+const notesDist = buildNotesDist();
 
 // 宿主的数据位置在模块加载时求值：先指向系统临时目录，再动态导入宿主模块。
 // 测试数据只写系统临时目录，绝不触碰仓库里的 plugins/notes/data/。
@@ -64,10 +69,10 @@ const refinedText = "# Tidy\n\nRefined body from the host fixture.";
 const usage = { input: 2, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
 reported(test, "ST-S01-06", "真实宿主后端契约端到端", async () => {
-	// 插件目录：把已构建的 dist 复制到临时目录，宿主从那里加载真实构建产物。
+	// 插件目录：把新鲜构建的 dist 复制到临时目录，宿主从那里加载真实构建产物。
 	const directory = path.join(root, "plugins");
 	fs.mkdirSync(path.join(directory, "notes"), { recursive: true });
-	fs.cpSync(path.join(repositoryRoot, "plugins/notes/dist"), path.join(directory, "notes", "dist"), { recursive: true });
+	fs.cpSync(notesDist, path.join(directory, "notes", "dist"), { recursive: true });
 	const manifest = JSON.parse(fs.readFileSync(path.join(directory, "notes", "dist", "manifest.json"), "utf8")) as { minAppVersion: string };
 
 	let catalog = buildCatalog();
