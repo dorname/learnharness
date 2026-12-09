@@ -61,11 +61,16 @@ npm run plugins:release-community
    - `plugins/notes/src/`（插件源码）；
    - 构建与打包脚本（`plugins/notes/scripts/` 下的构建脚本与打包器）；
    - `plugins/notes/manifest.json`（源 manifest）；
+   - `plugins/notes/community-release.json`（发布配置：打包器运行时固定读取这个文件，
+     缺了会直接报文件不存在）；
    - `LICENSE`（`AGPL-3.0-only` 全文）。
 
-   具体目录布局由 operator 决定，上面是最低要求。
-3. **推送并记下提交 sha**：源码仓库推送完成后，记下这次提交的 40 位 sha 与
-   `README.md` 路径，第 5 步的 `readme` 字段要用。
+   具体目录布局由 operator 决定，上面是最低要求。只要 `scripts/`、`src/`、
+   `manifest.json` 与 `community-release.json` 保持在同一层（构建脚本与打包器都以
+   `scripts/` 的上一级为插件根目录），公开仓库里就能直接用 `node` 运行构建与打包
+   脚本：不需要 `package.json`，也不需要 `node_modules`——插件没有第三方运行时依赖。
+3. **推送并记下提交 sha**：源码仓库推送完成后，记下这次提交的 40 位小写十六进制
+   sha 与 `README.md` 路径，第 5 步的 `releases[].readme` 字段要用。
 
 ## 上传 Release
 
@@ -102,20 +107,34 @@ listing 对象，具体提交方式以官网公布的方式为准。
 | `releases[].tag` | Release tag，等于版本号或 `v` + 版本号 |
 | `releases[].asset` | Release 资产文件名，须与实际上传的文件名一致 |
 | `releases[].sha256` | 资产摘要，64 位十六进制小写 |
+| `releases[].readme` | 可选：应用内 Browse 展示的 README 来源（提交 sha 与路径） |
 
-`readme` 字段决定应用内 Browse 的详情页展示哪一份 README：
+`readme` 决定应用内 Browse 的详情页展示哪一份 README。
 
-- **填了 `readme`**：宿主按其中的提交 sha 与路径，从公开仓库拉取该提交下的文件，
-  在 Browse 详情页下方原样展示；
+它挂在 `releases` 数组里对应版本的那一项上（`releases[].readme`，与 `version`、
+`sha256` 同级），**不是 `listing` 顶层的字段**——写错位置放在顶层，宿主会静默忽略、
+不给任何提示，看起来「提交成功」但应用内拿不到 README。打包器生成的 `listing` 不含
+这个字段，提交前要自己把它加到 `listing.releases[0]` 里。
+
+- **填了 `releases[].readme`**：宿主按其中的提交 sha 与路径，从公开仓库拉取该提交
+  下的文件，在 Browse 详情页下方原样展示；
 - **不填**：宿主走过渡期的官网快照，本提案的发布 README 不会原样出现在应用内。
 
-因此建议填写，格式如下：
+因此建议填写，格式如下——注意 `readme` 写在 `releases` 数组的元素里：
 
 ```json
-"readme": { "commit": "<40 位提交 sha>", "path": "README.md" }
+{
+  "releases": [
+    {
+      "version": "<版本号>",
+      "sha256": "<64 位小写十六进制摘要>",
+      "readme": { "commit": "<40 位小写十六进制提交 sha>", "path": "README.md" }
+    }
+  ]
+}
 ```
 
-`commit` 必须是 40 位十六进制提交 sha；`path` 是公开仓库内的相对路径，根 README
+`commit` 必须是 40 位小写十六进制提交 sha；`path` 是公开仓库内的相对路径，根 README
 即 `README.md`。
 
 ## 发布后验证
