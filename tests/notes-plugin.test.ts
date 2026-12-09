@@ -253,7 +253,11 @@ test("notes 插件侧单元与场景测试全量通过", () => {
 	delete childEnv.NODE_TEST_CONTEXT;
 	let output = "";
 	try {
-		output = execFileSync(process.execPath, ["--test", "--test-concurrency=8", "tests/backend.test.cjs", "tests/frontend.test.cjs"], {
+		// 显式指定 TAP reporter：node --test 的默认 reporter 随 Node 版本变化
+		//（Node 22 管道输出为 tap，Node 26 起改为 spec，汇总行是「ℹ pass 19」），
+		// 下面的 /# pass (\d+)/ 只认 TAP 的「# pass N」，
+		// reporter 变了就会解析成 0，用例在插件侧全部通过时仍被判失败。
+		output = execFileSync(process.execPath, ["--test", "--test-reporter=tap", "--test-concurrency=8", "tests/backend.test.cjs", "tests/frontend.test.cjs"], {
 			cwd: path.join(repositoryRoot, "plugins/notes"),
 			maxBuffer: 32 * 1024 * 1024,
 			encoding: "utf8",
