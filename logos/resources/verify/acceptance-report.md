@@ -6,10 +6,10 @@
 
 | Metric | Value |
 |--------|-------|
-| Defined cases | 36 |
+| Defined cases | 39 |
 | Manual cases (excluded) | 0 |
-| Executed cases | 36 |
-| Passed | 36 |
+| Executed cases | 39 |
+| Passed | 39 |
 | Failed | 0 |
 | Skipped | 0 |
 | Uncovered | 0 |
@@ -20,9 +20,9 @@
 ## Slice Verification
 
 - Mode: `slice-checkpoint`
-- Attempted slice: `slice-03-release-check-and-command`
-- Confirmed slices: `slice-01-fresh-build-test-chain`, `slice-02-package-community`
-- Eligible tests: 36
-- Pending tests: 3
+- Attempted slice: `slice-04-release-materials`
+- Confirmed slices: `slice-01-fresh-build-test-chain`, `slice-02-package-community`, `slice-03-release-check-and-command`
+- Eligible tests: 39
+- Pending tests: 0
 - Final: false
 
