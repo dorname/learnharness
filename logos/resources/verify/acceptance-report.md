@@ -6,14 +6,23 @@
 
 | Metric | Value |
 |--------|-------|
-| Defined cases | 22 |
+| Defined cases | 23 |
 | Manual cases (excluded) | 0 |
-| Executed cases | 22 |
-| Passed | 22 |
+| Executed cases | 23 |
+| Passed | 23 |
 | Failed | 0 |
 | Skipped | 0 |
 | Uncovered | 0 |
 | Coverage | 100% |
 | Pass rate | 100% |
 | **Gate 3.5** | **PASS** |
+
+## Slice Verification
+
+- Mode: `slice-checkpoint`
+- Attempted slice: `slice-01-fresh-build-test-chain`
+- Confirmed slices: (none)
+- Eligible tests: 23
+- Pending tests: 16
+- Final: false
 
