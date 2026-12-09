@@ -70,7 +70,7 @@ npm run plugins:release-community
    `scripts/` 的上一级为插件根目录），公开仓库里就能直接用 `node` 运行构建与打包
    脚本：不需要 `package.json`，也不需要 `node_modules`——插件没有第三方运行时依赖。
 3. **推送并记下提交 sha**：源码仓库推送完成后，记下这次提交的 40 位小写十六进制
-   sha 与 `README.md` 路径，第 5 步的 `releases[].readme` 字段要用。
+   sha 与 `README.md` 路径，「提交 listing」一章的 `releases[].readme` 字段要用。
 
 ## 上传 Release
 
@@ -136,6 +136,24 @@ listing 对象，具体提交方式以官网公布的方式为准。
 
 `commit` 必须是 40 位小写十六进制提交 sha；`path` 是公开仓库内的相对路径，根 README
 即 `README.md`。
+
+手工加入 `readme` 之后有三件事要注意：
+
+1. **加在哪里**：编辑 `plugins/notes/build/community/release-manifest.json`，把 `readme`
+   加到 `listing.releases[0]` 里（与 `version`、`sha256` 同级）；如果是从清单里复制出
+   `listing` JSON 去提交，就在同一位置加。
+2. **怎么核对**：在仓库根目录只跑第三段自检：
+
+   ```sh
+   npx tsx scripts/check-community-plugin.ts plugins/notes/build/community/release-manifest.json
+   ```
+
+   应为 10 项 PASS。`commit` 不是 40 位小写十六进制、或 `path` 不是仓库内的相对路径
+   时，「listing 合法性」一项会 FAIL（Invalid README source）。但 `readme` 写在
+   `listing` 顶层时，自检同样 10 项 PASS、发现不了——写没写对层级要自己确认。
+3. **何时会丢**：`release-manifest.json` 是打包器的生成物，重新运行一键命令或单独重跑
+   打包器都会把它整个重新生成，手工加的 `releases[].readme` 会静默丢失、没有任何
+   提示。重新打包后要重新加一次。
 
 ## 发布后验证
 
