@@ -11,16 +11,22 @@ This is the community edition of Notes. It installs under the plugin id
 
 ## Requirements
 
-- LearnHarness 0.8.0 or newer. The plugin declares `minAppVersion` 0.8.0 and
-  refuses to activate against an older host.
-- Community plugins turned on. Open **Settings → Community plugins** and allow
-  community plugins; the catalog is only reachable while they are on.
+- LearnHarness 0.8.0 or newer. The plugin declares `minAppVersion` 0.8.0, and
+  LearnHarness refuses to load it on an older host.
+- Community plugins turned on. In **Settings → Community plugins**, the
+  **Restricted mode** row shows the hint **Community plugins are off.** and a
+  button labelled **Exit restricted mode**; press that button to leave restricted
+  mode. While restricted mode is on, the section also shows the trust warning
+  that community plugins run unreviewed third-party code, and the catalog is
+  hidden.
 - Optional: a model configured in LearnHarness. Everything works offline except
   **Refine with AI**, which asks the model you already configured.
 
 ## Installation
 
-1. Open **Settings → Community plugins** and turn community plugins on.
+1. Open **Settings → Community plugins** and press **Exit restricted mode** next
+   to the **Restricted mode** row. The catalog is only reachable once restricted
+   mode is off.
 2. Under **Community catalog**, press **Browse**.
 3. Find **Notes** in the catalog and press **Install**. LearnHarness downloads the
    release archive, verifies its checksum against the published listing and
@@ -34,8 +40,8 @@ Some LearnHarness distributions ship a built-in **Notes** core plugin. The core
 plugin and this community edition are two separate plugins: each keeps its own
 code and its own notes, and neither can read the other's.
 
-- If your LearnHarness already includes the core Notes plugin, keep using it and
-  install only one of the two.
+- If your LearnHarness already includes the core Notes plugin, do not install
+  this community edition — keep using the built-in one.
 - If your LearnHarness does not ship Notes, install this community edition.
 
 Installing both is allowed, but the two copies register the same action names and
@@ -72,13 +78,21 @@ empty when you leave it is deleted again.
 ### Capture a note
 
 Teaching and practice sessions carry a **Save note** action in the top bar. It
-opens a dialog pre-filled with the last visible course text as an editable
-excerpt, shows the session title, the message id and the capture time, and stores
-the note when you confirm. If you selected text on the page, the selection wins
-over the assistant message: it becomes the excerpt and its first line becomes the
-default title. Captured excerpts are truncated to 5000 characters.
+opens a "Save note from session" dialog with an editable **Excerpt** pre-filled
+with the last visible course text, a **Title** field and a **Target folder**
+picker. Under the fields the dialog shows where the capture came from:
+**Session** for the session title, **Captured** for the capture time, and
+**From** for the origin of the excerpt — **Page selection**, **Assistant
+message** or **Nothing captured**. The identifier of the captured message is kept
+in the note's data and is not shown in the dialog. Press **Save note** to store
+it and stay in the session, or **Save & open in Notes** to store it and open the
+library. If you selected text on the page, the selection wins over the
+assistant message: it becomes the excerpt and its first line becomes the default
+title. Captured excerpts are truncated to 5000 characters.
 
 ### Keyboard shortcuts
+
+`mod` is Cmd on macOS and Ctrl on Windows and Linux.
 
 - `mod+shift+s` — capture a note from the current teaching or practice session.
 - `mod+shift+n` — create a new note, from inside the library view.
@@ -128,7 +142,7 @@ notes and folders stay where they are; enabling it again restores them.
 ## Source and license
 
 The source of this community edition, including the build and packaging scripts,
-lives at https://github.com/dorname/learnharness-note-plugin.
+lives in [the plugin's source repository](https://github.com/dorname/learnharness-note-plugin).
 
 The plugin is licensed under **AGPL-3.0-only**. You may use, study, modify and
 redistribute it under that license; if you distribute it, you must also offer

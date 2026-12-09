@@ -1,13 +1,13 @@
 # Notes 社区版发布清单
 
 本文是 `notes-community`（社区版 Notes）的发布 runbook，供 operator 逐步照做。
-全程只需仓库根目录与目标公开仓库 <https://github.com/dorname/learnharness-note-plugin>；
+全程只需仓库根目录与目标公开仓库（下文列出其地址）；
 建仓、上传 Release 与提交官网 listing 需要 operator 用自己的外部账号执行。
 
 - 插件 ID：`notes-community`（与核心登记的 `notes` 是两个独立插件）
 - 发布配置：`plugins/notes/community-release.json`
 - 发布 README：`plugins/notes/community-README.md`（公开仓库的根 `README.md`）
-- 目标公开仓库：<https://github.com/dorname/learnharness-note-plugin>
+- 目标公开仓库：[dorname/learnharness-note-plugin](https://github.com/dorname/learnharness-note-plugin)
 
 ## 发布前检查
 
@@ -103,21 +103,36 @@ listing 对象，具体提交方式以官网公布的方式为准。
 | `releases[].asset` | Release 资产文件名，须与实际上传的文件名一致 |
 | `releases[].sha256` | 资产摘要，64 位十六进制小写 |
 
-`readme` 字段是可选的 pinned README：公开仓库推送后，把 40 位提交 sha 与
-`README.md` 路径填进 `readme: { commit, path }` 即可启用；不填则由官网快照提供
-README。
+`readme` 字段决定应用内 Browse 的详情页展示哪一份 README：
+
+- **填了 `readme`**：宿主按其中的提交 sha 与路径，从公开仓库拉取该提交下的文件，
+  在 Browse 详情页下方原样展示；
+- **不填**：宿主走过渡期的官网快照，本提案的发布 README 不会原样出现在应用内。
+
+因此建议填写，格式如下：
+
+```json
+"readme": { "commit": "<40 位提交 sha>", "path": "README.md" }
+```
+
+`commit` 必须是 40 位十六进制提交 sha；`path` 是公开仓库内的相对路径，根 README
+即 `README.md`。
 
 ## 发布后验证
 
 在应用内走一遍完整流程：
 
-1. **Browse**：打开设置里的社区插件目录，确认列表里出现该插件，安装动作为
-   `Install`，展示的校验和与清单一致。
-2. **安装并启用**：安装后启用插件，确认插件状态为 active、无报错。
+1. **Browse**：按 **Settings → Community plugins → Community catalog → Browse**
+   的路径打开目录，确认列表里出现该插件、详情页的安装动作是 `Install`。应用
+   界面不展示校验和——宿主在安装时逐字比对下载到的归档与 listing 里的 `sha256`，
+   不一致即拒绝安装，因此安装成功即说明校验和一致。详情页下方展示的 README 就是
+   公开仓库的根 README（填了 `readme` 字段时）。
+2. **安装并启用**：安装后启用插件，确认详情页显示 **Enabled**、没有报错。
 3. **创建笔记**：在会话里捕获一条笔记，或在笔记库里新建一条，确认笔记出现在
    笔记库中。
 4. **AI 整理**：对一条笔记执行一次 AI 整理，确认整理结果先在对照框里出现、确认后
-   才写入正文。
+   才写入正文。这一步需要事先在 LearnHarness 里配置好模型；没有配置模型时该动作
+   只会提示不可用，不发请求也不改动笔记。
 
 ## 回滚
 
@@ -138,5 +153,5 @@ README。
 | 包内 manifest | 包内 manifest 缺失、超过 32 KiB，或不满足宿主的解析规则 | 修正源 `plugins/notes/manifest.json` 后重新构建打包 |
 | manifest 与 release 一致 | 包内 manifest 的版本/API 版本/最低宿主版本与 listing 不一致 | 确认三处版本号一致后重新打包 |
 | 入口文件 | manifest 声明的 `main` / `backend` / `styles` 在包内缺失或为空 | 检查构建产物是否完整，重新构建后再打包 |
-| 仅 id 被改写 | 包内 manifest 除了 ID 之外还有字段与源 manifest 不同 | 打包器只改写 ID，出现该问题说明发布包被手工改动过，重新打包 |
+| 仅 id 被改写 | 包内 manifest 除了 ID 之外还有字段与源 manifest 不同 | 打包器只改写 ID，出现该问题说明发布包被手工改动过，或源 manifest 在打包之后又被改动过；重新打包 |
 | 尺寸上限 | 单个文件超过 16 MiB、累计超过 48 MiB，或包内成员过多 | 精简构建产物后重新打包 |
