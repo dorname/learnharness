@@ -16,6 +16,7 @@ import { parsePluginManifest, type PluginInference, type PluginLearningData } fr
 import { createCommunityPluginCatalog } from "../src/server/community-plugin-catalog.ts";
 import { readCommunityPluginZip } from "../src/server/community-plugin-zip.ts";
 import { createPluginHost } from "../src/server/plugin-host.ts";
+import { checkCommunityRelease } from "../scripts/check-community-plugin.ts";
 import { packageCommunity } from "../plugins/notes/scripts/package-community.mjs";
 import { buildNotesDist } from "./notes-build.ts";
 
@@ -102,6 +103,72 @@ function runPackager(args: string[], cwd: string = repositoryRoot) {
 	delete childEnv.NODE_TEST_CONTEXT;
 	const result = spawnSync(process.execPath, [packagerScript, ...args], { cwd, env: childEnv, encoding: "utf8" });
 	return { status: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+/**
+ * 以子进程运行仓库内的合规自检脚本：process.execPath 加本地 tsx 的 CLI 入口，
+ * 不用 npx（可能联网安装），全程不触网。
+ */
+function runSelfCheck(args: string[]) {
+	const childEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: "test" };
+	delete childEnv.NODE_TEST_CONTEXT;
+	const result = spawnSync(
+		process.execPath,
+		[path.join(repositoryRoot, "node_modules", "tsx", "dist", "cli.mjs"), path.join(repositoryRoot, "scripts", "check-community-plugin.ts"), ...args],
+		{ cwd: repositoryRoot, env: childEnv, encoding: "utf8" },
+	);
+	return { status: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+/** 读一份发布清单（测试内改写用）。 */
+function readReleaseManifest(manifestPath: string): Record<string, any> {
+	return JSON.parse(fs.readFileSync(manifestPath, "utf8")) as Record<string, any>;
+}
+
+/** 写回一份发布清单（保持 2 空格缩进与末尾换行）。 */
+function writeReleaseManifest(manifestPath: string, manifest: Record<string, any>): void {
+	fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+}
+
+type ReleaseMaterial = {
+	root: string; base: string; version: string;
+	manifestPath: string; zipPath: string; dist: string; sourceManifestPath: string;
+};
+
+/**
+ * 自检夹具：在临时目录里产出一份能通过自检的发布材料。
+ * 源 manifest 位于 dist 的上一级目录，打包器写出的 sourceManifest 相对输出目录指向它。
+ */
+function releaseMaterial(t: TestContext): ReleaseMaterial {
+	const root = makeTempDirectory(t, "lh-notes-selfcheck-");
+	const base = path.join(root, "base");
+	const dist = copyDist(path.join(base, "dist"));
+	fs.copyFileSync(path.join(pluginRoot, "manifest.json"), path.join(base, "manifest.json"));
+	const out = path.join(base, "out");
+	const run = runPackager(["--dist", dist, "--out", out]);
+	assert.equal(run.status, 0, `The packager must succeed: ${run.stderr}`);
+	const version = (JSON.parse(fs.readFileSync(path.join(pluginRoot, "manifest.json"), "utf8")) as { version: string }).version;
+	return {
+		root, base, version,
+		manifestPath: path.join(out, "release-manifest.json"),
+		zipPath: path.join(out, `notes-community-${version}.zip`),
+		dist,
+		sourceManifestPath: path.join(base, "manifest.json"),
+	};
+}
+
+/** 复制一份发布材料作变体用：目录结构不变，清单里的相对路径仍然有效。 */
+function copyMaterial(material: ReleaseMaterial, key: string): ReleaseMaterial {
+	const root = path.join(material.root, "variants", key);
+	fs.mkdirSync(path.dirname(root), { recursive: true });
+	fs.cpSync(material.base, root, { recursive: true });
+	return {
+		root, base: root, version: material.version,
+		manifestPath: path.join(root, "out", "release-manifest.json"),
+		zipPath: path.join(root, "out", `notes-community-${material.version}.zip`),
+		dist: path.join(root, "dist"),
+		sourceManifestPath: path.join(root, "manifest.json"),
+	};
 }
 
 /** 测试内自备的最小 ZIP 写入辅助：写出 stored 的 ZIP，包内 manifest 保持原 id 不变。 */
@@ -737,4 +804,204 @@ reported(test, "ST-S02-04", "不合规包被宿主拒绝且不留文件", async 
 	assert.equal(browse.status, 503, "A listing with a reserved id must make the catalog unavailable.");
 	assert.match(JSON.stringify(browse.body), /The community plugin catalog is unavailable/);
 	assertNoLeftovers();
+});
+
+reported(test, "UT-S02-10", "自检拒绝路径", async t => {
+	const material = releaseMaterial(t);
+
+	// 对照：原件必须通过全部 10 项检查。
+	const control = checkCommunityRelease({ manifestPath: material.manifestPath, appVersion, coreIds: corePluginIds });
+	assert.equal(control.checks.length, 10, "The self check must run all ten checks.");
+	assert.equal(control.ok, true, `The control release must pass every check: ${JSON.stringify(control.failures)}`);
+	assert.deepEqual(control.failures, []);
+
+	// 变体 A~K：逐个变体都必须被拦下，且 failures 含该变体的首发检查项。
+	const variants: { key: string; expected: string; mutate: (variant: ReleaseMaterial) => void }[] = [
+		{
+			key: "A", expected: "ZIP 文件",
+			mutate(variant) {
+				const bytes = fs.readFileSync(variant.zipPath);
+				fs.writeFileSync(variant.zipPath, bytes.subarray(0, bytes.length - 1));
+			},
+		},
+		{
+			key: "B", expected: "校验和",
+			mutate(variant) {
+				const manifest = readReleaseManifest(variant.manifestPath);
+				manifest.sha256 = "b".repeat(64);
+				writeReleaseManifest(variant.manifestPath, manifest);
+			},
+		},
+		{
+			key: "C", expected: "ZIP 文件",
+			mutate(variant) {
+				const manifest = readReleaseManifest(variant.manifestPath);
+				manifest.bytes = Number(manifest.bytes) + 1;
+				writeReleaseManifest(variant.manifestPath, manifest);
+			},
+		},
+		{
+			key: "D", expected: "manifest 与 release 一致",
+			mutate(variant) {
+				const manifest = readReleaseManifest(variant.manifestPath);
+				manifest.listing.releases[0].version = "0.2.0";
+				writeReleaseManifest(variant.manifestPath, manifest);
+			},
+		},
+		{
+			key: "E", expected: "listing 合法性",
+			mutate(variant) {
+				const manifest = readReleaseManifest(variant.manifestPath);
+				manifest.listing.releases[0].tag = "release-0.1.0";
+				writeReleaseManifest(variant.manifestPath, manifest);
+			},
+		},
+		{
+			key: "F", expected: "listing 合法性",
+			mutate(variant) {
+				const manifest = readReleaseManifest(variant.manifestPath);
+				manifest.id = "notes";
+				manifest.listing.id = "notes";
+				writeReleaseManifest(variant.manifestPath, manifest);
+			},
+		},
+		{
+			key: "G", expected: "listing 合法性",
+			mutate(variant) {
+				const manifest = readReleaseManifest(variant.manifestPath);
+				manifest.listing.releases[0].publishedAt = "2026-12-09T08:30:00.000Z";
+				writeReleaseManifest(variant.manifestPath, manifest);
+			},
+		},
+		{
+			key: "H", expected: "入口文件",
+			mutate(variant) {
+				// 以 main.js 置空的 dist 重新打包：入口文件存在但为空。
+				fs.writeFileSync(path.join(variant.dist, "main.js"), "");
+				const run = runPackager(["--dist", variant.dist, "--out", path.join(variant.root, "out")]);
+				assert.equal(run.status, 0, `The packager must succeed: ${run.stderr}`);
+			},
+		},
+		{
+			key: "I", expected: "ZIP 结构",
+			mutate(variant) {
+				const manifest = readReleaseManifest(variant.manifestPath);
+				manifest.files = manifest.files.filter((file: { name: string }) => file.name !== "styles.css");
+				writeReleaseManifest(variant.manifestPath, manifest);
+			},
+		},
+		{
+			key: "J", expected: "仅 id 被改写",
+			mutate(variant) {
+				const source = JSON.parse(fs.readFileSync(variant.sourceManifestPath, "utf8")) as Record<string, unknown>;
+				source.version = "0.9.9";
+				fs.writeFileSync(variant.sourceManifestPath, `${JSON.stringify(source, null, 2)}\n`, "utf8");
+			},
+		},
+		{
+			key: "K", expected: "ZIP 文件",
+			mutate(variant) {
+				// 追加填充至 16 MiB + 1 字节，并同步清单里的 bytes。
+				const bytes = fs.readFileSync(variant.zipPath);
+				const padded = Buffer.concat([bytes, Buffer.alloc(16 * 1024 * 1024 + 1 - bytes.length)]);
+				fs.writeFileSync(variant.zipPath, padded);
+				const manifest = readReleaseManifest(variant.manifestPath);
+				manifest.bytes = padded.length;
+				writeReleaseManifest(variant.manifestPath, manifest);
+			},
+		},
+	];
+
+	for (const variant of variants) {
+		const copy = copyMaterial(material, variant.key);
+		variant.mutate(copy);
+
+		// 函数入口：ok 为 false，且 failures 含该变体的首发检查项。
+		const result = checkCommunityRelease({ manifestPath: copy.manifestPath, appVersion, coreIds: corePluginIds });
+		assert.equal(result.ok, false, `The variant must be rejected: ${variant.key}`);
+		assert.ok(
+			result.failures.includes(variant.expected),
+			`The variant must fail the "${variant.expected}" check: ${variant.key} → ${JSON.stringify(result.failures)}`,
+		);
+
+		// 命令行入口：退出码 1（不是用法错误的 2），标准输出点出失败的检查项。
+		const run = runSelfCheck([copy.manifestPath]);
+		assert.equal(run.status, 1, `The self check must exit 1: ${variant.key} → ${run.stdout}${run.stderr}`);
+		assert.ok(run.stdout.includes(variant.expected), `The output must name the failing check: ${variant.key}`);
+	}
+});
+
+reported(test, "ST-S02-01", "发布流水线端到端：打包 → 自检", async t => {
+	const root = makeTempDirectory(t, "lh-notes-pipeline-");
+	const out = path.join(root, "out");
+
+	// 子进程打包：工作目录为仓库根，--dist 指向新鲜构建产物。
+	const pack = runPackager(["--dist", sharedNotesDist, "--out", out], repositoryRoot);
+	assert.equal(pack.status, 0, `The packager must succeed: ${pack.stderr}`);
+
+	const version = (JSON.parse(fs.readFileSync(path.join(pluginRoot, "manifest.json"), "utf8")) as { version: string }).version;
+	const asset = `notes-community-${version}.zip`;
+	// 输出目录恰有 ZIP 与发布清单两个文件。
+	assert.deepEqual(
+		fs.readdirSync(out).sort(),
+		["release-manifest.json", asset].sort(),
+		"The output directory must hold exactly the archive and the release manifest.",
+	);
+
+	// 清单含功能规格 §4.6 的全部字段。
+	const manifest = readReleaseManifest(path.join(out, "release-manifest.json"));
+	for (const key of ["schemaVersion", "id", "version", "generatedAt", "zip", "bytes", "sha256", "sourceManifest", "files", "listing"]) {
+		assert.ok(key in manifest, `The release manifest must contain ${key}.`);
+	}
+	// listing 可被宿主 feed 解析器接受。
+	const feed = parseCommunityFeed({ schemaVersion: 1, plugins: [manifest.listing] }, corePluginIds);
+	assert.equal(feed.plugins.length, 1);
+	assert.equal(feed.plugins[0]!.id, releaseConfig.id);
+
+	// 清单的 sha256 与 bytes 与独立计算一致。
+	const bytes = fs.readFileSync(path.join(out, asset));
+	assert.equal(manifest.sha256, createHash("sha256").update(bytes).digest("hex"), "The manifest checksum must match the archive.");
+	assert.equal(manifest.bytes, bytes.length, "The manifest size must match the archive.");
+
+	// 自检子进程：退出码 0，标准输出含 10 项 PASS 与摘要。
+	const check = runSelfCheck([path.join(out, "release-manifest.json")]);
+	assert.equal(check.status, 0, `The self check must pass: ${check.stdout}${check.stderr}`);
+	assert.equal((check.stdout.match(/PASS/g) ?? []).length, 10, "The self check must report ten PASS lines.");
+	assert.ok(check.stdout.includes(asset), "The summary must name the asset.");
+	assert.ok(check.stdout.includes(`tag: ${manifest.listing.releases[0].tag}`), "The summary must name the tag.");
+	assert.ok(check.stdout.includes(manifest.sha256), "The summary must carry the checksum.");
+	assert.ok(check.stdout.includes(JSON.stringify(manifest.listing, null, 2)), "The summary must carry the listing JSON.");
+});
+
+reported(test, "ST-S02-05", "干净检出从零构建并发布", async t => {
+	const root = makeTempDirectory(t, "lh-notes-clean-");
+	const copy = path.join(root, "notes");
+
+	// 干净副本：只复制 src/、scripts/、manifest.json、community-release.json（不含 dist/build/node_modules/.sdk/data）。
+	fs.mkdirSync(copy, { recursive: true });
+	fs.cpSync(path.join(pluginRoot, "src"), path.join(copy, "src"), { recursive: true });
+	fs.cpSync(path.join(pluginRoot, "scripts"), path.join(copy, "scripts"), { recursive: true });
+	fs.copyFileSync(path.join(pluginRoot, "manifest.json"), path.join(copy, "manifest.json"));
+	fs.copyFileSync(path.join(pluginRoot, "community-release.json"), path.join(copy, "community-release.json"));
+
+	// 副本内从零构建。
+	const childEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: "test" };
+	delete childEnv.NODE_TEST_CONTEXT;
+	const build = spawnSync(process.execPath, ["scripts/build.mjs"], { cwd: copy, env: childEnv, encoding: "utf8" });
+	assert.equal(build.status, 0, `The clean copy must build: ${build.stderr}`);
+
+	// 用仓库内打包器对副本 dist 打包。
+	const out = path.join(copy, "out");
+	const pack = runPackager(["--dist", path.join(copy, "dist"), "--out", out]);
+	assert.equal(pack.status, 0, `The packager must succeed: ${pack.stderr}`);
+
+	// 用仓库根自检检查副本清单。
+	const check = runSelfCheck([path.join(out, "release-manifest.json")]);
+	assert.equal(check.status, 0, `The self check must pass: ${check.stdout}${check.stderr}`);
+
+	// 与同一测试内对工作区新鲜构建 dist 打包得到的 ZIP 比较：同输入必须字节级一致。
+	const version = (JSON.parse(fs.readFileSync(path.join(pluginRoot, "manifest.json"), "utf8")) as { version: string }).version;
+	const copyZip = fs.readFileSync(path.join(out, `notes-community-${version}.zip`));
+	const workspaceZip = packageRelease().zip;
+	assert.ok(copyZip.equals(workspaceZip), "The clean copy must produce a byte-identical archive.");
 });
