@@ -19,10 +19,10 @@
 
 ## Slice Verification
 
-- Mode: `slice-checkpoint`
-- Attempted slice: `slice-04-release-materials`
-- Confirmed slices: `slice-01-fresh-build-test-chain`, `slice-02-package-community`, `slice-03-release-check-and-command`
+- Mode: `final`
+- Attempted slice: `null`
+- Confirmed slices: `slice-01-fresh-build-test-chain`, `slice-02-package-community`, `slice-03-release-check-and-command`, `slice-04-release-materials`
 - Eligible tests: 39
 - Pending tests: 0
-- Final: false
+- Final: true
 
