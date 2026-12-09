@@ -26,11 +26,16 @@ LearnHarness 是面向个人学习者的 AI 教学 agent 桌面应用（Measure 
 
 因为应用内没有创建/组织笔记的能力（仅能导入既有文件）→ 导致学习者只能在教学过程中离开应用在外部记录 → 造成学习上下文与个人笔记割裂，「知识沉淀跨会话携带」的产品理念在个人主动记录维度缺失。
 
+##### P02: 上游发行版装不到 notes，发布靠手工
+
+因为 notes 插件只随本仓库以核心插件形式分发（`core-plugins.json` 登记 `notes`），没有面向社区插件市场的发布产物 → 导致使用上游发行版的学习者在应用内 Browse 找不到它，只能自行获取构建产物并手工安装，且无从校验与更新 → 造成同一份笔记能力因发行渠道不同而可得性不一致；对维护者而言，发布材料（ZIP、listing、校验和）手工准备易错，且无法在发布前验证「能不能装」。
+
 #### 三、场景总览
 
 | 编号 | 场景名称 | 触发条件 | 关联痛点 | 优先级 |
 |------|---------|---------|---------|--------|
 | S01 | 笔记捕获与整理 | 学习者在会话中想保存内容，或打开笔记库管理既有笔记 | P01 | P1 |
+| S02 | 笔记插件社区发布 | 维护者需要产出（或更新）一份可上架社区插件市场的 notes 发布材料 | P02 | P2 |
 
 #### 四、核心场景详述
 
@@ -84,6 +89,63 @@ LearnHarness 是面向个人学习者的 AI 教学 agent 桌面应用（Measure 
 - **GIVEN** 已创建笔记与文件夹
 - **WHEN** 应用重启
 - **THEN** 全部笔记与组织结构完整恢复，无半写或丢失状态
+
+##### S02: 笔记插件社区发布
+
+- **触发条件**：维护者首次发布或更新 notes 插件的社区市场版本（新版本号，或源码变更后重新打包）
+- **用户价值**：一条命令产出可复现、并经宿主真实校验链自检通过的发布包与配套材料；上游发行版的学习者可在应用内 Browse 直接安装并获得更新（← P02）
+- **优先级**：P2（不阻塞 S01 的核心分发；对上游发行版的学习者是获得笔记能力的前提）
+- **主路径**：维护者执行发布命令 → 构建产物被打包为独立 ID `notes-community` 的 ZIP，并生成 listing 片段与发布清单 → 合规自检调用宿主真实解析器逐项校验 → 维护者按发布清单文档上传 Release 并提交 listing → 学习者在应用内 Browse 中安装、启用并使用
+
+###### 验收条件
+
+**S02-AC-01 正常：一键产出发布包与清单**
+
+- **GIVEN** 发布配置 `plugins/notes/community-release.json` 指定社区 ID 为 `notes-community` 与目标仓库
+- **WHEN** 维护者执行发布命令 `npm run plugins:release-community`（构建 → 打包 → 自检）
+- **THEN** 输出目录生成 `notes-community-<版本>.zip` 与 `release-manifest.json`（含 sha256、字节数、listing 片段、逐文件摘要）；ZIP 内 `manifest.json` 的 `id` 为 `notes-community`，其余字段与版本同源 manifest；源 `plugins/notes/manifest.json` 与 `core-plugins.json` 内容不变
+
+**S02-AC-02 正常：发布包通过宿主真实校验链**
+
+- **GIVEN** 存在按 S02-AC-01 产出的发布包与 listing 片段
+- **WHEN** 运行合规自检（发布命令末段，或单独执行 `npx tsx scripts/check-community-plugin.ts <release-manifest.json>`）
+- **THEN** 自检以退出码 0 通过，且实际调用宿主的 `readCommunityPluginZip`、`parsePluginManifest` 与 `parseCommunityFeed`（以 `core-plugins.json` 为保留 ID 集合），并确认包内 manifest 与 release 的 version / apiVersion / minAppVersion 逐字段一致、入口文件存在且非空、包与成员尺寸在上限内
+
+**S02-AC-03 正常：字节级可复现**
+
+- **GIVEN** 源码与构建产物不变
+- **WHEN** 在不同时间、不同文件 mtime、不同进程工作目录下重复打包两次以上
+- **THEN** 每次产出的 ZIP 字节完全相同、sha256 相同；ZIP 内不含 mtime、压缩器版本等任何随环境变化的字段
+
+**S02-AC-04 正常：社区版以独立 ID 安装并可用**
+
+- **GIVEN** 一台未安装社区版的应用已打开社区插件开关，社区 feed 中存在 S02 产出的 listing，Release 资产与 listing 的 sha256 一致
+- **WHEN** 学习者在应用内 Browse 安装并启用 `notes-community`
+- **THEN** 安装成功（目录为 `<plugins>/notes-community/dist/`），启用后具备与核心 notes 相同的能力（笔记库视图、捕获动作、`save_note` 工具、AI 整理），笔记数据写入社区版自己的数据目录，与核心 `notes` 的数据互不可见；停用或卸载社区版不影响核心 notes
+
+**S02-AC-05 异常：不合规发布材料被自检拦下**
+
+- **GIVEN** 发布包或 listing 存在任一不合规项（sha256 不符、listing 与包内版本不一致、tag 与 version 不匹配、社区 ID 与核心保留 ID 冲突、ZIP 结构越出宿主接受的子集、入口文件缺失或为空、尺寸超限等）
+- **WHEN** 运行合规自检
+- **THEN** 自检以非零退出码失败并逐项指明失败原因；发布命令整体失败，不留下「可通过」的假象
+
+**S02-AC-06 异常：与核心 notes 并存时代理工具冲突诚实降级**
+
+- **GIVEN** 核心插件 `notes` 与社区版 `notes-community` 在同一应用中同时启用
+- **WHEN** teacher / practice 会话向插件宿主索取工具贡献，且学习者使用两插件的视图与捕获动作
+- **THEN** `save_note` 工具与配套指令只归属排序在前的 `notes`（核心版），`notes-community` 当轮的 agent 贡献整体跳过并在插件管理中显示含 `Plugin tool name collision: save_note` 的警告；两插件的视图与捕获动作各自可用、各写各的数据目录，不出现静默串写
+
+**S02-AC-07 正常：发布材料齐备**
+
+- **GIVEN** 发布包已产出
+- **WHEN** 维护者查看发布材料
+- **THEN** 存在英文发布 README（作为目标仓库根 README：UTF-8 字节数在宿主 README 上限内、不含图片，含安装、使用与源码许可说明）与中文发布清单文档（含建仓 → 上传 Release → 提交 listing 的可照做步骤、版本号同步检查、校验和复核方法与回滚办法）；README 与发布配置中的仓库地址一致
+
+**S02-AC-08 正常：干净检出可构建、可测、可发布**
+
+- **GIVEN** 一个不含任何构建产物的全新检出，依赖已安装
+- **WHEN** 运行根测试 `npm test`，随后执行发布命令
+- **THEN** 依赖 `plugins/notes/dist` 的测试自行先构建再执行并通过（不因产物缺失失败）；发布命令从零构建并产出与 S02-AC-01 一致的发布包
 
 #### 五、约束与边界
 

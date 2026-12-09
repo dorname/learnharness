@@ -34,6 +34,10 @@ resource_index:
     desc: add-notes-plugin 创建的 feature 基线
   - path: logos/resources/test/core-S01-test-cases.md
     desc: add-notes-plugin 创建的 test 基线
+  - path: logos/resources/prd/2-product-design/1-feature-specs/core-S02-notes-community-release.md
+    desc: publish-notes-community 创建的 feature 基线
+  - path: logos/resources/test/core-S02-test-cases.md
+    desc: publish-notes-community 创建的 test 基线
 conventions:
   - 遵循 OpenLogos 三层推进模型（Why → What → How）
   - 每次变更必须先创建 logos/changes/ 变更提案

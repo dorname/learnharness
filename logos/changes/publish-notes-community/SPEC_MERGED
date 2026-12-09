@@ -1,0 +1,67 @@
+{
+  "type": "merge_complete",
+  "completed_at": "2026-12-09T08:44:34.324Z",
+  "test_change_set": {
+    "schema": "openlogos/test-change-set@1",
+    "change": "publish-notes-community",
+    "module": "core",
+    "source": "semantic-before-after-diff",
+    "changed_test_ids": [
+      "ST-S02-01",
+      "ST-S02-02",
+      "ST-S02-03",
+      "ST-S02-04",
+      "ST-S02-05",
+      "UT-S02-01",
+      "UT-S02-02",
+      "UT-S02-03",
+      "UT-S02-04",
+      "UT-S02-05",
+      "UT-S02-06",
+      "UT-S02-07",
+      "UT-S02-08",
+      "UT-S02-09",
+      "UT-S02-10",
+      "UT-S02-11",
+      "UT-S02-12"
+    ],
+    "removed_test_ids": [],
+    "targets": [
+      {
+        "target_path": "logos/resources/test/core-S02-test-cases.md",
+        "before_sha256": null,
+        "after_sha256": "0c6fdf8b3f3d28fe9aa010a0adb6043e4f96fe856ea72bb86d3a6f54241c2ca2"
+      }
+    ],
+    "sha256": "sha256:664b6fed413b66d2047bd95005908d41924ba9f6e7329407d28a3e5d4bb42290"
+  },
+  "merge_baseline": {
+    "schema": "openlogos/merge-baseline@1",
+    "delta_digest": "sha256:45eea995603ccf9a9fa9012a75812915409a2206188bbcabd7a90b79b49d46b3",
+    "targets": [
+      {
+        "path": "logos/resources/prd/1-product-requirements/core-01-requirements.md",
+        "mode": "MODIFY",
+        "before": {
+          "sha256": "e28ccb24d5fc91e959de6b7fc6a61c106fe228546aa8157803a95cd822bd9e37",
+          "git_blob": "31300adb195e736ce9ddc6b78b23308a03588ccd"
+        },
+        "after_sha256": "37fdda86fd018bf2252c48248c10556df45cc07fd847f306f6063659653bcb9a"
+      },
+      {
+        "path": "logos/resources/prd/2-product-design/1-feature-specs/core-S02-notes-community-release.md",
+        "mode": "CREATE",
+        "before": null,
+        "after_sha256": "48b6254435699fb2de0cb33660c7af3e106ea0caf4c480fa7f40181e8ab95a74"
+      },
+      {
+        "path": "logos/resources/test/core-S02-test-cases.md",
+        "mode": "CREATE",
+        "before": null,
+        "after_sha256": "0c6fdf8b3f3d28fe9aa010a0adb6043e4f96fe856ea72bb86d3a6f54241c2ca2"
+      }
+    ],
+    "prototypes": []
+  },
+  "amendments": []
+}
