@@ -9,12 +9,13 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import coreIds from "../core-plugins.json";
-import { COMMUNITY_FEED_URL, parseCommunityFeed } from "../src/core/community-catalog.ts";
+import { COMMUNITY_FEED_URL, COMMUNITY_README_MARKDOWN_LIMIT, communityRepositoryFile, parseCommunityFeed, parseCommunityReadme, REPOSITORY_PATTERN } from "../src/core/community-catalog.ts";
 import type { PluginAgentService } from "../src/core/plugin-agents.ts";
 import type { PluginWorkerService } from "../src/core/plugin-workers.ts";
 import { parsePluginManifest, type PluginInference, type PluginLearningData } from "../src/core/plugins.ts";
 import { createCommunityPluginCatalog } from "../src/server/community-plugin-catalog.ts";
 import { readCommunityPluginZip } from "../src/server/community-plugin-zip.ts";
+import { communityReadmeReferences } from "../src/server/community-readme-references.ts";
 import { createPluginHost } from "../src/server/plugin-host.ts";
 import { checkCommunityRelease } from "../scripts/check-community-plugin.ts";
 import { packageCommunity } from "../plugins/notes/scripts/package-community.mjs";
@@ -233,7 +234,7 @@ function buildInChildProcess(): string {
 
 type ReleaseListing = {
 	id: string; name: string; author: string; description: string; repository: string;
-	releases: { version: string; apiVersion: number; minAppVersion: string; publishedAt: string; tag: string; asset: string; sha256: string }[];
+	releases: { version: string; apiVersion: number; minAppVersion: string; publishedAt: string; tag: string; asset: string; sha256: string; readme?: { commit: string; path: string } }[];
 };
 
 type PackagedRelease = {
@@ -260,6 +261,8 @@ function communityFixture(t: TestContext, options: { withCore?: boolean } = {}) 
 	const packaged = packageRelease();
 	let asset: Buffer = packaged.zip;
 	let listing: ReleaseListing = packaged.listing as ReleaseListing;
+	// pinned README 的原文：只有 listing 声明了 readme 源时才会被取用。
+	let readmeMarkdown: string | null = null;
 	const fetched: string[] = [];
 	const host = createPluginHost({
 		directory,
@@ -288,6 +291,12 @@ function communityFixture(t: TestContext, options: { withCore?: boolean } = {}) 
 			assert.equal(requestOptions?.credentials, "omit");
 			assert.equal(requestOptions?.redirect, "manual");
 			if (url === COMMUNITY_FEED_URL) return Response.json({ schemaVersion: 1, plugins: [listing] });
+			// pinned README：listing 声明了 readme 源时按仓库原始路径取用。
+			const readmeSource = listing.releases[0]?.readme;
+			if (readmeSource && url === communityRepositoryFile(listing.repository, readmeSource.commit, readmeSource.path)) {
+				assert.ok(readmeMarkdown !== null, "The pinned README must be served from the repository.");
+				return new Response(readmeMarkdown);
+			}
 			if (url === assetUrl(listing)) return new Response(new Uint8Array(asset));
 			throw new Error(`Unexpected network request in the community release test: ${url}`);
 		},
@@ -301,14 +310,26 @@ function communityFixture(t: TestContext, options: { withCore?: boolean } = {}) 
 		host, directory, root, coreDirectory, coreDataDirectory, dataDirectories, fetched,
 		setAsset(value: Buffer) { asset = value; },
 		setListing(value: ReleaseListing) { listing = value; },
+		setReadmeMarkdown(value: string | null) { readmeMarkdown = value; },
 		async browse() {
 			const response = await catalog.list(request());
 			return { status: response.status, body: await response.json() as { offers: { listing: ReleaseListing; release: { sha256: string } | null; action: string | null }[] } };
+		},
+		async readme() {
+			const sha256 = listing.releases[0]!.sha256;
+			const response = await catalog.readme(releaseConfig.id, new Request(`${request().url}/${releaseConfig.id}?sha256=${sha256}`));
+			return { status: response.status, body: await response.json() as { markdown: string; images?: string[] } };
 		},
 		async install() {
 			// 安装请求带的是 listing 里的校验和（Browse 展示的正是它），不是本地算的。
 			const sha256 = listing.releases[0]!.sha256;
 			const response = await catalog.install(releaseConfig.id, new Request(request(), { method: "POST", body: JSON.stringify({ action: "Install", sha256 }) }));
+			return { status: response.status, body: await response.json() as { error?: string } };
+		},
+		async uninstall() {
+			// 卸载请求带当前构建的 revision 与源码仓库。
+			const revision = host.list().find(plugin => plugin.id === releaseConfig.id)?.revision ?? "";
+			const response = await catalog.uninstall(releaseConfig.id, new Request(request(), { method: "DELETE", body: JSON.stringify({ revision, repository: releaseConfig.repository }) }));
 			return { status: response.status, body: await response.json() as { error?: string } };
 		},
 	};
@@ -1004,4 +1025,169 @@ reported(test, "ST-S02-05", "干净检出从零构建并发布", async t => {
 	const copyZip = fs.readFileSync(path.join(out, `notes-community-${version}.zip`));
 	const workspaceZip = packageRelease().zip;
 	assert.ok(copyZip.equals(workspaceZip), "The clean copy must produce a byte-identical archive.");
+});
+
+reported(test, "UT-S02-09", "发布 README 满足应用内渲染约束", async t => {
+	const readmePath = path.join(pluginRoot, "community-README.md");
+	const bytes = fs.readFileSync(readmePath);
+	const markdown = bytes.toString("utf8");
+	const repository = releaseConfig.repository;
+	// pinned README 源：40 位提交 sha 与 README.md 路径。
+	const source = { commit: "a".repeat(40), path: "README.md" };
+
+	// 体积：UTF-8 字节数不超过应用内渲染上限。
+	assert.ok(bytes.length <= COMMUNITY_README_MARKDOWN_LIMIT, `The README must stay within the render limit: ${bytes.length}`);
+
+	// 宿主解析器接受这份 README 快照。
+	const snapshot = parseCommunityReadme({ repository, commit: source.commit, path: source.path, markdown });
+	assert.equal(snapshot.repository, repository);
+	assert.equal(snapshot.markdown, markdown);
+
+	// 零图片：既无 Markdown 图片语法，也无静态 img 标签。
+	assert.ok(!markdown.includes("!["), "The README must not contain Markdown images.");
+	assert.ok(!markdown.includes("<img"), "The README must not contain HTML images.");
+	assert.deepEqual(communityReadmeReferences(repository, source, markdown), [], "The README must not reference any image.");
+
+	// 仓库地址、许可与宿主基线版本。
+	assert.ok(markdown.includes(`https://github.com/${repository}`), "The README must point at the published repository.");
+	assert.ok(markdown.includes("AGPL-3.0-only"), "The README must state the license.");
+	const sourceManifest = JSON.parse(fs.readFileSync(path.join(pluginRoot, "manifest.json"), "utf8")) as { minAppVersion: string };
+	assert.ok(markdown.includes(sourceManifest.minAppVersion), "The README must state the minimum host version.");
+
+	// 必含段落：环境要求、安装步骤、使用说明、数据与隐私、源码与许可。
+	for (const heading of ["## Requirements", "## Installation", "## Usage", "## Data and privacy", "## Source and license"]) {
+		assert.ok(markdown.includes(heading), `The README must contain the "${heading}" section.`);
+	}
+	for (const step of ["Browse", "Install", "Enable"]) {
+		assert.ok(markdown.includes(step), `The installation steps must mention ${step}.`);
+	}
+
+	// 英文 README：不含 CJK 字符。
+	assert.ok(!/[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(markdown), "The README must be written in English.");
+});
+
+reported(test, "UT-S02-11", "发布材料与命令齐备且相互一致", async t => {
+	// 一键发布命令：三段以 && 串联。
+	const rootPackage = JSON.parse(fs.readFileSync(path.join(repositoryRoot, "package.json"), "utf8")) as { scripts: Record<string, string> };
+	const command = rootPackage.scripts["plugins:release-community"];
+	assert.equal(typeof command, "string", "The root package.json must define plugins:release-community.");
+	assert.ok(command, "The root package.json must define plugins:release-community.");
+	assert.deepEqual(
+		command.split(" && "),
+		[
+			"npm --prefix plugins/notes run build",
+			"node plugins/notes/scripts/package-community.mjs",
+			"tsx scripts/check-community-plugin.ts plugins/notes/build/community/release-manifest.json",
+		],
+		"The release command must chain the build, the packaging and the self check.",
+	);
+
+	// 发布配置：ID 不与核心登记冲突，仓库地址与 tag 前缀合法。
+	assert.equal(releaseConfig.id, "notes-community");
+	assert.ok(!corePluginIds.includes(releaseConfig.id), "The community id must not collide with a core plugin id.");
+	assert.match(releaseConfig.repository, REPOSITORY_PATTERN);
+	assert.ok(releaseConfig.tagPrefix === "" || releaseConfig.tagPrefix === "v", "The tag prefix must be empty or \"v\".");
+
+	// 两份发布材料存在且非空，其中出现的仓库地址逐字一致。
+	const readme = fs.readFileSync(path.join(pluginRoot, "community-README.md"), "utf8");
+	const release = fs.readFileSync(path.join(pluginRoot, "RELEASE.md"), "utf8");
+	assert.ok(readme.trim().length > 0, "The community README must not be empty.");
+	assert.ok(release.trim().length > 0, "The release document must not be empty.");
+	const expectedAddress = `https://github.com/${releaseConfig.repository}`;
+	for (const [name, text] of [["community-README.md", readme], ["RELEASE.md", release]] as const) {
+		const addresses = text.match(/https:\/\/github\.com\/[A-Za-z0-9._-]*[A-Za-z0-9_-](?:\/[A-Za-z0-9._-]*[A-Za-z0-9_-])*/g) ?? [];
+		assert.ok(addresses.length > 0, `${name} must point at the published repository.`);
+		for (const address of addresses) assert.equal(address, expectedAddress, `${name} must only mention the published repository: ${address}`);
+	}
+
+	// 发布清单文档的八个章节。
+	for (const heading of ["发布前检查", "生成发布材料", "准备公开仓库", "上传 Release", "提交 listing", "发布后验证", "回滚", "自检失败对照"]) {
+		assert.ok(release.includes(heading), `The release document must contain the "${heading}" section.`);
+	}
+	assert.ok(!release.includes("git@"), "The release document must not contain SSH addresses.");
+
+	// 插件版本号：源 manifest 与插件 package.json 一致。
+	const sourceManifest = JSON.parse(fs.readFileSync(path.join(pluginRoot, "manifest.json"), "utf8")) as { version: string };
+	const pluginPackage = JSON.parse(fs.readFileSync(path.join(pluginRoot, "package.json"), "utf8")) as { version: string };
+	assert.equal(pluginPackage.version, sourceManifest.version, "The plugin package and the source manifest must share one version.");
+});
+
+reported(test, "ST-S02-02", "社区版经 Browse 安装并启用", async t => {
+	// 发布流水线的真实产物：发布清单与归档字节。
+	const root = makeTempDirectory(t, "lh-notes-browse-");
+	const out = path.join(root, "out");
+	const pack = runPackager(["--dist", sharedNotesDist, "--out", out]);
+	assert.equal(pack.status, 0, `The packager must succeed: ${pack.stderr}`);
+	const manifest = readReleaseManifest(path.join(out, "release-manifest.json"));
+	const listing = manifest.listing as ReleaseListing;
+	const archive = fs.readFileSync(path.join(out, String(manifest.zip)));
+	assert.equal(manifest.sha256, createHash("sha256").update(archive).digest("hex"), "The manifest checksum must match the archive.");
+
+	// 公开仓库里的 pinned README：仓库内的 community-README.md 原文，固定到 40 位提交 sha。
+	const readmeMarkdown = fs.readFileSync(path.join(pluginRoot, "community-README.md"), "utf8");
+	const readmeSource = { commit: "a".repeat(40), path: "README.md" };
+
+	const fixture = communityFixture(t);
+	fixture.setListing({ ...listing, releases: [{ ...listing.releases[0]!, readme: readmeSource }] });
+	fixture.setAsset(archive);
+	fixture.setReadmeMarkdown(readmeMarkdown);
+	const { host } = fixture;
+	await host.setCommunityEnabled(true);
+
+	// Browse：列表里出现该插件，安装动作为 Install，展示的校验和与清单一致。
+	const browse = await fixture.browse();
+	assert.equal(browse.status, 200, `Browse must succeed: ${JSON.stringify(browse.body)}`);
+	const offer = browse.body.offers.find(item => item.listing.id === releaseConfig.id);
+	assert.ok(offer, "Browse must offer the community plugin.");
+	assert.equal(offer.action, "Install");
+	assert.equal(offer.release?.sha256, manifest.sha256, "Browse must show the published checksum.");
+
+	// pinned README：原文与零图片。
+	const readme = await fixture.readme();
+	assert.equal(readme.status, 200, `The README request must succeed: ${JSON.stringify(readme.body)}`);
+	assert.equal(readme.body.markdown, readmeMarkdown, "The README must be served from the pinned repository file.");
+	assert.deepEqual(readme.body.images, [], "The README must not reference any image.");
+
+	// 安装：装出的文件与归档成员逐字节一致。
+	const installed = await fixture.install();
+	assert.equal(installed.status, 200, `The community install must succeed: ${JSON.stringify(installed.body)}`);
+	const dist = path.join(fixture.directory, "notes-community", "dist");
+	for (const [name, content] of readCommunityPluginZip(archive, releaseConfig.id)) {
+		assert.ok(fs.readFileSync(path.join(dist, name)).equals(content), `The installed file must match the archive member: ${name}`);
+	}
+
+	// 启用：插件处于 active，无报错；agent 拿到一个 save_note 工具与一条指令。
+	await host.setEnabled(releaseConfig.id, true);
+	const listed = host.list().find(plugin => plugin.id === releaseConfig.id);
+	assert.equal(listed?.status, "active", "The community plugin must be active.");
+	assert.equal(listed?.error, undefined, "The community plugin must not report an error.");
+	const contributions = host.agentContributions({ chatId: "chat-teacher", agent: "teacher" }, []);
+	assert.deepEqual(contributions.tools.map(tool => tool.name), ["save_note"], "The agent must receive exactly one save_note tool.");
+	assert.equal(contributions.instructions.length, 1, "The agent must receive exactly one instruction.");
+
+	// 创建笔记：笔记落进插件自己的账本，数据写在插件自己的数据目录里。
+	const created = await host.call(releaseConfig.id, "notes.create", { title: "Community note", body: "Community note body", source: { kind: "manual" } }) as { note: { title: string } };
+	assert.equal(created.note.title, "Community note");
+	const listedNotes = await host.call(releaseConfig.id, "notes.list", {}) as { notes: { title: string }[] };
+	assert.ok(listedNotes.notes.some(note => note.title === "Community note"), "The new note must appear in the library.");
+	const dataDirectory = fixture.dataDirectories.get(releaseConfig.id);
+	assert.equal(dataDirectory, path.join(fixture.directory, "notes-community", "data"), "The plugin must write into its own data directory.");
+	assert.ok(fs.existsSync(path.join(String(dataDirectory), "notes.jsonl")), "The note ledger must live in the plugin data directory.");
+
+	// 停用后卸载：构建产物被移除，本地数据保留；刷新后宿主不再列出该插件。
+	await host.setEnabled(releaseConfig.id, false);
+	const removed = await fixture.uninstall();
+	assert.equal(removed.status, 200, `The uninstall must succeed: ${JSON.stringify(removed.body)}`);
+	assert.ok(!fs.existsSync(dist), "The uninstall must remove the installed build.");
+	assert.ok(fs.existsSync(path.join(fixture.directory, "notes-community", "data")), "The uninstall must keep the local data.");
+	await host.refresh();
+	assert.ok(!host.list().some(plugin => plugin.id === releaseConfig.id), "The uninstalled plugin must be gone from the host.");
+
+	// fake fetch 的请求 URL 恰为 feed、pinned README 与 Release 资产三处。
+	const expectedUrls = new Set([
+		COMMUNITY_FEED_URL,
+		communityRepositoryFile(releaseConfig.repository, readmeSource.commit, readmeSource.path),
+		`https://github.com/${releaseConfig.repository}/releases/download/${listing.releases[0]!.tag}/${listing.releases[0]!.asset}`,
+	]);
+	assert.deepEqual(new Set(fixture.fetched), expectedUrls, "The catalog must only reach the feed, the pinned README and the release asset.");
 });
