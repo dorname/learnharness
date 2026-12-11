@@ -2,167 +2,22 @@
 
 ### LearnHarness 核心功能需求文档
 
-> 最后更新：2026-12-08 ｜ 模块：core ｜ 状态：brownfield 接入后首份需求文档，由变更 add-notes-plugin 创建。
+> 最后更新：2026-12-11 ｜ 模块：core ｜ 状态：Notes 插件已迁出本仓库（变更 extract-notes-plugin），本文档只保留产品背景与已迁出场景的索引。
 > 产品与系统现状参见逆向基线：`logos/resources/reference/core-system-map.md`、`core-scenario-candidates.md`。
 
 #### 一、产品背景与目标
 
-LearnHarness 是面向个人学习者的 AI 教学 agent 桌面应用（Measure → Plan → Teach → Practice + 持久知识图谱）。基线盘点确认产品当前没有「记笔记」能力：约 50 个 API route 与 5 个页面中无笔记创建/编辑/组织功能；最接近的「笔记导入」只单向消费外部文件，思考字段随会话保存但不可组织检索。
+LearnHarness 是面向个人学习者的 AI 教学 agent 桌面应用（Measure → Plan → Teach → Practice + 持久知识图谱）。它的教学、练习与知识图谱能力由本仓库维护；社区插件（包括社区版 Notes）不在本仓库的源码范围内。
 
-本模块需求文档管理核心功能场景。首个登记场景 S01 通过可选插件 `notes`（插件 API v1）补齐学习过程中的笔记能力。
+本仓库的需求文档只登记本仓库自己维护的能力。笔记能力（Notes 插件）曾以场景 S01、S02 登记在本仓库，自 2026-12-11 起迁出，由 [dorname/learnharness-note-plugin](https://github.com/dorname/learnharness-note-plugin) 独立维护；本仓库只保留与它联调所需的回归用例（见「二、已迁出场景总览」）。
 
-##### 1.1 核心目标
+#### 二、已迁出场景总览
 
-- 学习过程中产生的个人理解、摘要、批注可以在应用内捕获、组织与 AI 整理，不再与学习上下文割裂。
-- 笔记能力以可选插件形态交付：默认禁用，禁用即完全移除功能面，不触碰宿主核心数据。
+下表两个场景的产品定义不再由本仓库维护，权威规格在插件仓库 [dorname/learnharness-note-plugin](https://github.com/dorname/learnharness-note-plugin) 的 `docs/specs/` 下（迁移于变更 extract-notes-plugin，取 2026-12-11 合并前的版本）。迁出时一并移走的还有：痛点 P01「学习过程无笔记出口」与 P02「上游发行版装不到 notes，发布靠手工」、S01-AC-01 ~ S01-AC-07 与 S02-AC-01 ~ S02-AC-08 共十五条验收条件、以及插件的技术约束、资源约束与「不做」清单。场景号 S01、S02 不复用；本仓库保留它们与全部用例 ID，作为联调回归的追溯锚。
 
-##### 1.2 目标用户画像
-
-使用 LearnHarness 进行系统学习的学习者：在教学会话中逐步建立理解，希望把关键解释、自己的推导与疑问随手沉淀为可检索的个人笔记，并在课后整理与复用。
-
-#### 二、用户痛点分析
-
-##### P01: 学习过程无笔记出口
-
-因为应用内没有创建/组织笔记的能力（仅能导入既有文件）→ 导致学习者只能在教学过程中离开应用在外部记录 → 造成学习上下文与个人笔记割裂，「知识沉淀跨会话携带」的产品理念在个人主动记录维度缺失。
-
-##### P02: 上游发行版装不到 notes，发布靠手工
-
-因为 notes 插件只随本仓库以核心插件形式分发（`core-plugins.json` 登记 `notes`），没有面向社区插件市场的发布产物 → 导致使用上游发行版的学习者在应用内 Browse 找不到它，只能自行获取构建产物并手工安装，且无从校验与更新 → 造成同一份笔记能力因发行渠道不同而可得性不一致；对维护者而言，发布材料（ZIP、listing、校验和）手工准备易错，且无法在发布前验证「能不能装」。
-
-#### 三、场景总览
-
-| 编号 | 场景名称 | 触发条件 | 关联痛点 | 优先级 |
+| 编号 | 场景名称 | 迁出前的痛点 | 权威规格所在 | 本仓库保留的内容 |
 |------|---------|---------|---------|--------|
-| S01 | 笔记捕获与整理 | 学习者在会话中想保存内容，或打开笔记库管理既有笔记 | P01 | P1 |
-| S02 | 笔记插件社区发布 | 维护者需要产出（或更新）一份可上架社区插件市场的 notes 发布材料 | P02 | P2 |
+| S01 | 笔记捕获与整理 | P01 | `docs/specs/requirements.md`、`docs/specs/feature-notes.md`、`docs/specs/test-cases-notes.md` | 联调回归：`logos/resources/test/core-S01-test-cases.md` |
+| S02 | 笔记插件社区发布 | P02 | `docs/specs/requirements.md`、`docs/specs/feature-community-release.md`、`docs/specs/test-cases-community-release.md` | 联调回归：`logos/resources/test/core-S02-test-cases.md` |
 
-#### 四、核心场景详述
-
-##### S01: 笔记捕获与整理
-
-- **触发条件**：教学/练习会话中产生保存意图，或从侧栏/笔记库视图主动管理笔记
-- **用户价值**：随手捕获 → 组织 → AI 整理的闭环，学习上下文与个人笔记不再割裂（← P01）
-- **优先级**：P1（可选插件形态；对使用者为差异化核心能力）
-- **主路径**：学习者在会话中点击「存笔记」摘录内容（或让 agent 代记，或在笔记库新建）→ 笔记进入笔记库 → 用文件夹组织 → 课后对单条笔记执行 AI 整理 → 需要时导出 md 并经宿主 Extract files 进入知识图谱
-
-###### 验收条件
-
-**S01-AC-01 正常：会话中捕获**
-
-- **GIVEN** 学习者处于一个教学会话，且 notes 插件已启用
-- **WHEN** 学习者点击会话顶栏「存笔记」动作并确认预填内容
-- **THEN** 笔记（含摘录文本与溯源：来源会话标题 + 消息 id + 引文）写入笔记库，并出现在笔记库列表中
-
-**S01-AC-02 正常：agent 代记**
-
-- **GIVEN** 教学会话进行中，teacher agent 活跃，notes 插件已启用
-- **WHEN** 学习者发送「把这一步的推导记到笔记里」类自然语言请求
-- **THEN** teacher 调用 `save_note` 工具创建笔记（含当前教学内容摘要与会话溯源），工具执行结果在会话中可见
-
-**S01-AC-03 正常：AI 整理**
-
-- **GIVEN** 笔记库中存在至少一条笔记，且用户已配置可用模型
-- **WHEN** 学习者对某笔记点击「AI 整理」，并在确认对话框中接受整理结果
-- **THEN** 该笔记正文被替换为整理后内容，`updated_at` 更新；拒绝则原内容不变
-
-**S01-AC-04 异常：模型不可用时的 AI 整理**
-
-- **GIVEN** 用户未配置模型，或所选模型链路解析为空
-- **WHEN** 学习者点击「AI 整理」
-- **THEN** 显示诚实不可用错误（复用宿主模型准入语义），笔记内容保持不变，不静默降级
-
-**S01-AC-05 异常：插件禁用后无残留入口**
-
-- **GIVEN** notes 插件被禁用
-- **WHEN** 学习者查看会话顶栏、侧栏与图谱动作区
-- **THEN** 不出现任何 notes 插件的入口、动作或渲染痕迹
-
-**S01-AC-06 正常：组织与检索**
-
-- **GIVEN** 笔记库中存在若干笔记
-- **WHEN** 学习者新建文件夹并将笔记归入
-- **THEN** 文件夹层级持久化并即时反映在树视图中，重启后保持
-
-**S01-AC-07 正常：持久性与恢复**
-
-- **GIVEN** 已创建笔记与文件夹
-- **WHEN** 应用重启
-- **THEN** 全部笔记与组织结构完整恢复，无半写或丢失状态
-
-##### S02: 笔记插件社区发布
-
-- **触发条件**：维护者首次发布或更新 notes 插件的社区市场版本（新版本号，或源码变更后重新打包）
-- **用户价值**：一条命令产出可复现、并经宿主真实校验链自检通过的发布包与配套材料；上游发行版的学习者可在应用内 Browse 直接安装并获得更新（← P02）
-- **优先级**：P2（不阻塞 S01 的核心分发；对上游发行版的学习者是获得笔记能力的前提）
-- **主路径**：维护者执行发布命令 → 构建产物被打包为独立 ID `notes-community` 的 ZIP，并生成 listing 片段与发布清单 → 合规自检调用宿主真实解析器逐项校验 → 维护者按发布清单文档上传 Release 并提交 listing → 学习者在应用内 Browse 中安装、启用并使用
-
-###### 验收条件
-
-**S02-AC-01 正常：一键产出发布包与清单**
-
-- **GIVEN** 发布配置 `plugins/notes/community-release.json` 指定社区 ID 为 `notes-community` 与目标仓库
-- **WHEN** 维护者执行发布命令 `npm run plugins:release-community`（构建 → 打包 → 自检）
-- **THEN** 输出目录生成 `notes-community-<版本>.zip` 与 `release-manifest.json`（含 sha256、字节数、listing 片段、逐文件摘要）；ZIP 内 `manifest.json` 的 `id` 为 `notes-community`，其余字段与版本同源 manifest；源 `plugins/notes/manifest.json` 与 `core-plugins.json` 内容不变
-
-**S02-AC-02 正常：发布包通过宿主真实校验链**
-
-- **GIVEN** 存在按 S02-AC-01 产出的发布包与 listing 片段
-- **WHEN** 运行合规自检（发布命令末段，或单独执行 `npx tsx scripts/check-community-plugin.ts <release-manifest.json>`）
-- **THEN** 自检以退出码 0 通过，且实际调用宿主的 `readCommunityPluginZip`、`parsePluginManifest` 与 `parseCommunityFeed`（以 `core-plugins.json` 为保留 ID 集合），并确认包内 manifest 与 release 的 version / apiVersion / minAppVersion 逐字段一致、入口文件存在且非空、包与成员尺寸在上限内
-
-**S02-AC-03 正常：字节级可复现**
-
-- **GIVEN** 源码与构建产物不变
-- **WHEN** 在不同时间、不同文件 mtime、不同进程工作目录下重复打包两次以上
-- **THEN** 每次产出的 ZIP 字节完全相同、sha256 相同；ZIP 内不含 mtime、压缩器版本等任何随环境变化的字段
-
-**S02-AC-04 正常：社区版以独立 ID 安装并可用**
-
-- **GIVEN** 一台未安装社区版的应用已打开社区插件开关，社区 feed 中存在 S02 产出的 listing，Release 资产与 listing 的 sha256 一致
-- **WHEN** 学习者在应用内 Browse 安装并启用 `notes-community`
-- **THEN** 安装成功（目录为 `<plugins>/notes-community/dist/`），启用后具备与核心 notes 相同的能力（笔记库视图、捕获动作、`save_note` 工具、AI 整理），笔记数据写入社区版自己的数据目录，与核心 `notes` 的数据互不可见；停用或卸载社区版不影响核心 notes
-
-**S02-AC-05 异常：不合规发布材料被自检拦下**
-
-- **GIVEN** 发布包或 listing 存在任一不合规项（sha256 不符、listing 与包内版本不一致、tag 与 version 不匹配、社区 ID 与核心保留 ID 冲突、ZIP 结构越出宿主接受的子集、入口文件缺失或为空、尺寸超限等）
-- **WHEN** 运行合规自检
-- **THEN** 自检以非零退出码失败并逐项指明失败原因；发布命令整体失败，不留下「可通过」的假象
-
-**S02-AC-06 异常：与核心 notes 并存时代理工具冲突诚实降级**
-
-- **GIVEN** 核心插件 `notes` 与社区版 `notes-community` 在同一应用中同时启用
-- **WHEN** teacher / practice 会话向插件宿主索取工具贡献，且学习者使用两插件的视图与捕获动作
-- **THEN** `save_note` 工具与配套指令只归属排序在前的 `notes`（核心版），`notes-community` 当轮的 agent 贡献整体跳过并在插件管理中显示含 `Plugin tool name collision: save_note` 的警告；两插件的视图与捕获动作各自可用、各写各的数据目录，不出现静默串写
-
-**S02-AC-07 正常：发布材料齐备**
-
-- **GIVEN** 发布包已产出
-- **WHEN** 维护者查看发布材料
-- **THEN** 存在英文发布 README（作为目标仓库根 README：UTF-8 字节数在宿主 README 上限内、不含图片，含安装、使用与源码许可说明）与中文发布清单文档（含建仓 → 上传 Release → 提交 listing 的可照做步骤、版本号同步检查、校验和复核方法与回滚办法）；README 与发布配置中的仓库地址一致
-
-**S02-AC-08 正常：干净检出可构建、可测、可发布**
-
-- **GIVEN** 一个不含任何构建产物的全新检出，依赖已安装
-- **WHEN** 运行根测试 `npm test`，随后执行发布命令
-- **THEN** 依赖 `plugins/notes/dist` 的测试自行先构建再执行并通过（不因产物缺失失败）；发布命令从零构建并产出与 S02-AC-01 一致的发布包
-
-#### 五、约束与边界
-
-##### 5.1 技术约束
-
-- 以插件 API v1 交付：后端 CommonJS 边车（`ctx.handle` 私有 RPC + `ctx.dataDirectory` 原子写），前端同页模块（`registerView` + `ctx.ui` 受控组件），不修改宿主源码与既有页面结构
-- 不写核心学习数据（契约硬禁 programmable core-data writes）；对会话/图谱仅经 `ctx.learning` 只读
-- AI 能力仅经 `ctx.inference` 复用宿主模型准入与用量记账，不引入新凭证面
-
-##### 5.2 资源与时间约束
-
-- v1 为单插件交付（`plugins/notes/`），不含独立服务端与外部依赖
-
-##### 5.3 “不做”清单（v1）
-
-- 与笔记对话的 managed agent、批量整理 worker（留 v2）
-- 富文本/所见即所得编辑器（纯 Markdown）
-- 笔记自动进提取管线（保留「导出 md → 宿主 Extract files」手动链路）
-- 提交拦截自动摘要、笔记内代码块渲染器（无场景驱动，不预建）
-- 加密存储（与宿主本地明文数据同级口径）
+联调回归回答同一个问题：插件仓库产出的包，能不能被当前版本的宿主加载、校验并经 Browse 装上。测试从插件仓库读取构建输入；插件仓库不在时整组跳过。定位方式与各用例的前置见两份测试用例文档。

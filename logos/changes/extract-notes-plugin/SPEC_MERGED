@@ -1,0 +1,95 @@
+{
+  "type": "merge_complete",
+  "completed_at": "2026-12-11T12:21:44.423Z",
+  "test_change_set": {
+    "schema": "openlogos/test-change-set@1",
+    "change": "extract-notes-plugin",
+    "module": "core",
+    "source": "semantic-before-after-diff",
+    "changed_test_ids": [
+      "ST-S01-06",
+      "ST-S01-07",
+      "ST-S02-01",
+      "ST-S02-02",
+      "ST-S02-03",
+      "ST-S02-04",
+      "ST-S02-05",
+      "UT-S01-12",
+      "UT-S02-01",
+      "UT-S02-02",
+      "UT-S02-03",
+      "UT-S02-05",
+      "UT-S02-09",
+      "UT-S02-10",
+      "UT-S02-11",
+      "UT-S02-12"
+    ],
+    "removed_test_ids": [],
+    "targets": [
+      {
+        "target_path": "logos/resources/test/core-S01-test-cases.md",
+        "before_sha256": "111dffd38d59512f3c120e83fb4e3af5eff0b9417ccf366c5a59162a06df1472",
+        "after_sha256": "935de0ef3d1262795c2f28c955884fa85c09d11bc9e1d5be994cbadc58855c58"
+      },
+      {
+        "target_path": "logos/resources/test/core-S02-test-cases.md",
+        "before_sha256": "0c6fdf8b3f3d28fe9aa010a0adb6043e4f96fe856ea72bb86d3a6f54241c2ca2",
+        "after_sha256": "ac640e75018c7cf950515cce191ce7847afadf397ffc1396e5027008cd7ed6e9"
+      }
+    ],
+    "sha256": "sha256:a45489b5f92f513d7f658a899918b9c5e8c6eddb73f966c56611bfba01d8c24d"
+  },
+  "merge_baseline": {
+    "schema": "openlogos/merge-baseline@1",
+    "delta_digest": "sha256:6263cad16c3aba8e3ea245ccbd9e9497b70c69c47b7e19d2cf76391a41af7b7a",
+    "targets": [
+      {
+        "path": "logos/resources/prd/1-product-requirements/core-01-requirements.md",
+        "mode": "MODIFY",
+        "before": {
+          "sha256": "37fdda86fd018bf2252c48248c10556df45cc07fd847f306f6063659653bcb9a",
+          "git_blob": "60a97a037f90868e384d2641f62aea45fc1f52cc"
+        },
+        "after_sha256": "b2ba63e17b0b65d9e63fb15c172886452e8c85e3898d03ea6f17b5339f58b51d"
+      },
+      {
+        "path": "logos/resources/prd/2-product-design/1-feature-specs/core-S01-notes.md",
+        "mode": "MODIFY",
+        "before": {
+          "sha256": "72e11c56c3d0f1c966c39f918969a9108b989a348db401feb0342d9d5b631243",
+          "git_blob": "6c84d9b234b7cf7e3f9fe1abc457b7cd6c57ad9c"
+        },
+        "after_sha256": "1b84a9faa6fe56408606c5295dc9ac5527ae4a2a8549bf20b6be49ee599c3ea9"
+      },
+      {
+        "path": "logos/resources/prd/2-product-design/1-feature-specs/core-S02-notes-community-release.md",
+        "mode": "MODIFY",
+        "before": {
+          "sha256": "48b6254435699fb2de0cb33660c7af3e106ea0caf4c480fa7f40181e8ab95a74",
+          "git_blob": "01ca1419f47d343af1cbcde7c86dee66531650a1"
+        },
+        "after_sha256": "7f697e1ec9001ebc80d58a8a08a8ae2faadea122ff8ed2d81225cc3cb6d7b1b5"
+      },
+      {
+        "path": "logos/resources/test/core-S01-test-cases.md",
+        "mode": "MODIFY",
+        "before": {
+          "sha256": "111dffd38d59512f3c120e83fb4e3af5eff0b9417ccf366c5a59162a06df1472",
+          "git_blob": "42ef0de4ac748ccdaaba8ebee974d09c78959f3d"
+        },
+        "after_sha256": "935de0ef3d1262795c2f28c955884fa85c09d11bc9e1d5be994cbadc58855c58"
+      },
+      {
+        "path": "logos/resources/test/core-S02-test-cases.md",
+        "mode": "MODIFY",
+        "before": {
+          "sha256": "0c6fdf8b3f3d28fe9aa010a0adb6043e4f96fe856ea72bb86d3a6f54241c2ca2",
+          "git_blob": "4942e45b1d9c4c435853edc1576e3c40603f9ed3"
+        },
+        "after_sha256": "ac640e75018c7cf950515cce191ce7847afadf397ffc1396e5027008cd7ed6e9"
+      }
+    ],
+    "prototypes": []
+  },
+  "amendments": []
+}
