@@ -116,7 +116,7 @@ npx tsx scripts/check-community-plugin.ts <release-manifest.json> [--app-version
 - 导出 `notesPluginRoot`（插件仓库根目录；找不到时为 `null`）与 `notesPluginUnavailable`（找不到的原因；可用时为 `null`），定位规则见 §二。
 - 导出 `buildNotesDist(): string`：在系统临时目录复制**插件仓库**的构建输入（`src/`、`scripts/build.mjs`、`manifest.json`），以子进程运行 `node scripts/build.mjs`，返回**全新构建**的 `dist` 目录路径；临时目录在进程退出时清理。插件仓库不可用时调用即抛错并写明原因。
 - 导出 `runNotesPluginTests(): string`：在系统临时目录的插件副本（构建输入加 `tests/`）里以子进程运行插件包内的用例，返回 TAP 输出。子进程环境带 `OPENLOGOS_PROJECT_ROOT=<本仓库根目录>`（插件的上报器据此把用例结果写进本仓库的结果文件）与指向本仓库 `node_modules` 的 `NODE_PATH`（插件副本里没有依赖，界面测试用的 `linkedom` 由本仓库提供）。
-- 导出 `reported`：插件仓库可用时就是插件自带的上报器；不可用时把每个用例登记为跳过并写明原因。
+- 导出 `reported`：插件仓库可用时就是插件自带的上报器；不可用时把每个用例登记为跳过并写明原因。加载前把 `OPENLOGOS_PROJECT_ROOT` 设为本仓库根目录——插件的 reporter 靠这个变量认出结果文件的归属项目，从本仓库的测试进程加载它时不指定就会静默不落盘。
 - 依赖构建产物的根测试（`tests/notes-plugin.test.ts` 的 ST-S01-06 与本场景的测试）一律调用 `buildNotesDist()` 取得 dist，**不读取插件仓库的 `dist`**；本仓库的测试不向插件仓库写入任何文件。
 - 取「临时目录新鲜构建」而非「就地构建」的理由：`tsx --test` 并发运行多个测试文件，就地构建会互相删写同一个目录；残留的陈旧产物还会掩盖源码变更（S02-AC-08）。
 

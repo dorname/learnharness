@@ -37,7 +37,8 @@ operator 于 2026-12-11 决定把 Notes 插件迁出本仓库独立维护：插�
 - 影响的 DB 表：无（无数据库）
 - 影响的编排测试：无（`skip_phases` 含 scenario）
 - 影响的测试用例：MODIFY `logos/resources/test/core-S01-test-cases.md`、`logos/resources/test/core-S02-test-cases.md`（定位改为「针对外部插件仓库的联调回归」；用例 ID 全部保留，涉及插件路径、一键命令与核心登记的用例行按新布局改写）
-- 影响的代码：删除 `plugins/notes/` 整个目录；`core-plugins.json` 去掉 `notes`；`package.json` 去掉 `plugins:release-community`；修改 `tests/notes-build.ts`（定位外部插件仓库）、`tests/notes-plugin.test.ts`、`tests/notes-plugin-ui.test.tsx`、`tests/notes-community-release.test.ts`；`scripts/check-community-plugin.ts` 保留不改
+- 影响的代码：删除 `plugins/notes/` 整个目录；`core-plugins.json` 去掉 `notes`；`package.json` 去掉 `plugins:release-community`；修改 `tests/notes-build.ts`（定位外部插件仓库）、`tests/notes-plugin.test.ts`、`tests/notes-plugin-ui.test.tsx`、`tests/notes-community-release.test.ts`；`scripts/check-community-plugin.ts` 保留不改；`tests/desktop-payload.test.ts` 恢复上游的核心插件清单断言（上一提案为登记 `notes` 改过它，清单去掉 `notes` 后必须一并改回）
+- 插件仓库侧的配套改动（随本提案实施，提交与推送在 `dorname/learnharness-note-plugin`，不进本仓库）：`tests/reporter.cjs` 支持环境变量 `OPENLOGOS_PROJECT_ROOT` 指定结果文件的归属项目；新增 `docs/specs/`（五份规格的迁移时副本与差异说明）；`DEVELOPMENT.md` 相应更新
 
 ## 部署影响
 - 是否需要部署：否
@@ -105,4 +106,4 @@ defaults:
 ## 变更概述
 把 Notes 插件从本仓库移出。删除 `plugins/notes/` 整个目录，`core-plugins.json` 去掉 `notes`（两者必须同时改，否则 `plugins:build-core` 报目录与清单不一致），`package.json` 去掉 `plugins:release-community`。宿主侧保留联调所需的四样东西：`scripts/check-community-plugin.ts` 不动；`tests/notes-build.ts` 改为从外部插件仓库读取构建输入（环境变量 `LEARNHARNESS_NOTES_PLUGIN_DIR`，缺省同级目录 `../learnharness-note-plugin`，找不到则跳过），`tests/notes-plugin.test.ts`、`tests/notes-plugin-ui.test.tsx`、`tests/notes-community-release.test.ts` 改用它定位插件。这四样加起来仍然回答同一个问题：插件仓库产出的包，能不能被当前版本的宿主加载、校验并经 Browse 装上。
 
-规格随之收窄。需求文档里 S01、S02 的痛点、场景与验收条件标记为已迁出并指向插件仓库；两份功能规格整篇替换为迁出说明；两份测试用例保留全部用例 ID，定位改为联调回归，涉及插件路径、一键命令与核心登记的用例行按新布局改写。五份规格的迁移时副本由本提案的实施步骤复制到插件仓库的 `docs/specs/`（属插件仓库的提交，不在本仓库的 delta 之内）。
+规格随之收窄。需求文档里 S01、S02 的痛点、场景与验收条件标记为已迁出并指向插件仓库；两份功能规格整篇替换为迁出说明；两份测试用例保留全部用例 ID，定位改为联调回归，涉及插件路径、一键命令与核心登记的用例行按新布局改写。五份规格的迁移时副本由本提案的实施步骤复制到插件仓库的 `docs/specs/`（属插件仓库的提交，不在本仓库的 delta 之内）。为了让插件包内的 18 个用例 ID 继续上报到本仓库的结果文件，插件仓库的上报器同时支持由调用方用环境变量指定 OpenLogos 项目根。
