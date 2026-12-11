@@ -6,34 +6,14 @@
 
 | Metric | Value |
 |--------|-------|
-| Defined cases | 26 |
+| Defined cases | 39 |
 | Manual cases (excluded) | 0 |
-| Executed cases | 18 |
-| Passed | 18 |
+| Executed cases | 39 |
+| Passed | 39 |
 | Failed | 0 |
 | Skipped | 0 |
-| Uncovered | 8 |
-| Coverage | 69% |
+| Uncovered | 0 |
+| Coverage | 100% |
 | Pass rate | 100% |
-| **Gate 3.5** | **FAIL** |
-
-## Slice Verification
-
-- Mode: `slice-checkpoint`
-- Attempted slice: `slice-01-notes-runtime-integration`
-- Confirmed slices: (none)
-- Eligible tests: 26
-- Pending tests: 13
-- Final: false
-
-## Uncovered Cases
-
-- ST-S01-06
-- ST-S01-07
-- ST-S01-08
-- ST-S01-09
-- UT-S02-04
-- UT-S02-06
-- UT-S02-07
-- UT-S02-08
+| **Gate 3.5** | **PASS** |
 

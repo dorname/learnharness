@@ -1,0 +1,54 @@
+{
+  "schema": "openlogos/test-slice-manifest@1",
+  "change": "extract-notes-plugin",
+  "module": "core",
+  "task_fingerprint": "sha256:3ae748f7a3c9d883b56a15b83d7a4ad077e4b663553652a93b1af0882a4701f1",
+  "spec_fingerprint": "sha256:9e5d2b983a4632e11e668266bab9e4622d5557660976eecbde9351d52e1a9ca3",
+  "generated_at": "2026-12-11T12:57:01.408Z",
+  "slices": [
+    {
+      "slice_id": "slice-01-notes-integration-and-removal",
+      "task_text": "单切片（六维评分 9 分，达大任务门槛。原拟按「运行时联调」「发布链联调 + 移出本体」拆两片，但两片共用 tests/notes-build.ts 这一个辅助模块与同一条上报链，不属于任何切片的基线用例 UT-S02-04、06、07、08 又与第二片的用例同在 tests/notes-community-release.test.ts，逐片确认时无法各自闭环，按「不确定能否各自闭环一律合并」并为一片）：① tests/notes-build.ts 负责定位插件仓库（环境变量 LEARNHARNESS_NOTES_PLUGIN_DIR，缺省取同级目录 ../learnharness-note-plugin）、新鲜构建、在系统临时目录的插件副本里运行插件包内用例（子进程带 OPENLOGOS_PROJECT_ROOT 与指向本仓库 node_modules 的 NODE_PATH），并导出 reported（加载插件上报器前把本仓库指定为结果归属项目；插件仓库不可用时把用例登记为跳过并写明原因）；② tests/notes-plugin.test.ts、tests/notes-plugin-ui.test.tsx、tests/notes-community-release.test.ts 改为从插件仓库取上报器、后端、前端入口、样式表、打包器与发布材料，与核心登记相关的对照用例改用 core-plugins.json 里的真实核心 ID，UT-S02-11 改为断言插件仓库的 release/test 脚本与新版 RELEASE.md 的十个章节；③ 删除 plugins/notes/ 整个目录，core-plugins.json 去掉 notes，package.json 去掉 plugins:release-community，tests/desktop-payload.test.ts 的核心插件清单恢复为上游写法；④ 插件仓库侧：tests/reporter.cjs 支持 OPENLOGOS_PROJECT_ROOT，新增 docs/specs/（五份规格的迁移时副本与差异说明），均已提交推送。删后续自检：单片包含全部实现，本仓库不再含插件源码后全量 verify 仍绿，产出可观察——宿主级联调测试全部针对插件仓库运行。同步 UT/ST + reporter（覆盖 UT-S01-12、ST-S01-06、ST-S01-07、UT-S02-01、02、03、05、09、10、11、12、ST-S02-01、02、03、04、05；插件包内用例 UT-S01-01~13、ST-S01-01~05 与基线用例 UT-S02-04、06、07、08 继续经同一条上报链上报）",
+      "owned_test_ids": [
+        "UT-S01-12",
+        "ST-S01-06",
+        "ST-S01-07",
+        "UT-S02-01",
+        "UT-S02-02",
+        "UT-S02-03",
+        "UT-S02-05",
+        "UT-S02-09",
+        "UT-S02-10",
+        "UT-S02-11",
+        "UT-S02-12",
+        "ST-S02-01",
+        "ST-S02-02",
+        "ST-S02-03",
+        "ST-S02-04",
+        "ST-S02-05"
+      ],
+      "runner_selectors": [
+        "UT-S01-12",
+        "ST-S01-06",
+        "ST-S01-07",
+        "UT-S02-01",
+        "UT-S02-02",
+        "UT-S02-03",
+        "UT-S02-05",
+        "UT-S02-09",
+        "UT-S02-10",
+        "UT-S02-11",
+        "UT-S02-12",
+        "ST-S02-01",
+        "ST-S02-02",
+        "ST-S02-03",
+        "ST-S02-04",
+        "ST-S02-05"
+      ],
+      "spec_targets": [
+        "logos/resources/test/core-S01-test-cases.md",
+        "logos/resources/test/core-S02-test-cases.md"
+      ]
+    }
+  ]
+}
