@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { it } from "node:test";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { pathToFileURL } from "node:url";
 import { parseHTML } from "linkedom";
 import { createRoot } from "react-dom/client";
 import { createPluginUiStore, PluginUiHost } from "../components/plugin-ui-host.tsx";
@@ -14,16 +14,19 @@ import { InteractionLayersProvider } from "../components/interaction-layers.tsx"
 import { installModalDom } from "./modal-dom.ts";
 import { preparePluginShortcut } from "../src/core/plugin-shortcuts.ts";
 import type { PluginAction, PluginView } from "../src/core/plugins.ts";
+import { notesPluginRoot, notesPluginUnavailable, reported as reportCase } from "./notes-build.ts";
 
 const require = createRequire(import.meta.url);
-// 仓库根目录：从测试文件位置推导，不依赖进程工作目录（样式表静态检查需要）。
-const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-// OpenLogos 上报器：与插件包内用例共用同一份结果文件（logos/resources/verify/test-results.jsonl）
-const { reported } = require("../plugins/notes/tests/reporter.cjs") as {
-	reported: (test: typeof it, id: string, name: string, fn: () => Promise<void>) => void;
-};
+// OpenLogos 上报器：与插件包内用例共用同一份结果文件（logos/resources/verify/test-results.jsonl）。
+// Notes 插件已迁出本仓库，测试从它的源码仓库加载后端、前端入口与样式表；找不到时每个用例登记为跳过并写明原因。
+const reported = reportCase as unknown as (test: typeof it, id: string, name: string, fn: () => Promise<void>) => void;
+// 插件源码入口：都在插件仓库的 src/ 下；仓库不可用时取用即抛错（此时用例已被登记为跳过，不会走到这里）。
+function pluginSource(...segments: string[]): string {
+	if (!notesPluginRoot) throw new Error(notesPluginUnavailable ?? "Notes plugin checkout not found.");
+	return path.join(notesPluginRoot, "src", ...segments);
+}
 // 真实插件后端：直接加载源码，前端操作打到真实账本上
-const { createBackend } = require("../plugins/notes/src/backend.cjs") as {
+const { createBackend } = (notesPluginRoot ? require(pluginSource("backend.cjs")) : {}) as {
 	createBackend: (ctx: unknown) => unknown;
 };
 
@@ -225,7 +228,7 @@ async function setup(options: { autosaveDelayMs?: number; sessions?: string[] } 
 
 	const root = createRoot(dom.document.querySelector("#root")!);
 	await act(async () => { root.render(<InteractionLayersProvider><PluginUiHost store={store} /></InteractionLayersProvider>); });
-	const { activate } = await import("../plugins/notes/src/main.js");
+	const { activate } = await import(pathToFileURL(pluginSource("main.js")).href);
 	activate(plugin, { autosaveDelayMs: options.autosaveDelayMs ?? 2000 });
 	const view = views.get("library");
 	assert.ok(view, "The notes library view is not registered.");
@@ -1100,7 +1103,7 @@ reported(it, "ST-S01-08", "真实宿主界面：组织与检索", async () => {
 		}
 
 		// 14) 样式表静态检查：三档容器查询、列表栏两行布局与省略号规则。
-		const styles = fs.readFileSync(path.join(repositoryRoot, "plugins/notes/src/styles.css"), "utf8");
+		const styles = fs.readFileSync(pluginSource("styles.css"), "utf8");
 		assert.match(styles, /container-type:\s*inline-size/, "The library root must declare an inline-size container context.");
 		assert.match(styles, /container-name:\s*nt-root/, "The library root must name its container.");
 		assert.match(styles, /@container\s+nt-root[^{]*min-width:\s*1100px/, "The wide container tier must be declared.");

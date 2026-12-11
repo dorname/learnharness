@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -12,23 +10,21 @@ import type { PluginAgentService } from "../src/core/plugin-agents.ts";
 import type { ModelCatalogResponse } from "../src/core/contracts/models.ts";
 import type { PluginLearningData, PluginNotification } from "../src/core/plugins.ts";
 import type { PluginWorkerService } from "../src/core/plugin-workers.ts";
-import { buildNotesDist } from "./notes-build.ts";
-
-const require = createRequire(import.meta.url);
-// OpenLogos 上报器：与插件包内用例共用同一份结果文件（logos/resources/verify/test-results.jsonl）。
-const { reported } = require("../plugins/notes/tests/reporter.cjs") as {
-	reported: (testFn: typeof test, id: string, name: string, fn: () => Promise<void>) => void;
-};
+import { buildNotesDist, notesPluginRoot, notesPluginUnavailable, reported as reportCase, runNotesPluginTests } from "./notes-build.ts";
 
 // 仓库根目录：从测试文件位置推导，不依赖进程工作目录。
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-// 插件构建产物：模块加载时在系统临时目录新鲜构建一次，
-// 不再读取工作区的 plugins/notes/dist（干净检出下工作区可能根本没有它）。
-const notesDist = buildNotesDist();
+// OpenLogos 上报器：与插件包内用例共用同一份结果文件（logos/resources/verify/test-results.jsonl）。
+// Notes 插件已迁出本仓库，测试从它的源码仓库取构建输入；找不到时每个用例登记为跳过并写明原因。
+const reported = reportCase as unknown as (testFn: typeof test, id: string, name: string, fn: () => Promise<void>) => void;
+
+// 插件构建产物：模块加载时在系统临时目录从插件仓库新鲜构建一次，
+// 不读取插件仓库的 dist（干净检出下那里可能根本没有它）。
+const notesDist = notesPluginRoot ? buildNotesDist() : "";
 
 // 宿主的数据位置在模块加载时求值：先指向系统临时目录，再动态导入宿主模块。
-// 测试数据只写系统临时目录，绝不触碰仓库里的 plugins/notes/data/。
+// 测试数据只写系统临时目录，绝不触碰插件仓库里的 data/。
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-notes-host-"));
 process.env.LH_DATA_DIR = path.join(root, "app-data");
 process.env.LH_AUTH_FILE = path.join(root, "auth.json");
@@ -123,7 +119,7 @@ reported(test, "ST-S01-06", "真实宿主后端契约端到端", async () => {
 		const info = host.list().find(plugin => plugin.id === "notes");
 		assert.equal(info?.status, "active", info?.error);
 		assert.ok(pluginDataDirectory.startsWith(root), `The plugin data directory must stay inside the temporary root: ${pluginDataDirectory}`);
-		assert.ok(!pluginDataDirectory.includes(path.join(repositoryRoot, "plugins", "notes")), "The plugin data directory must not be the repository data directory.");
+		assert.ok(!notesPluginRoot || !pluginDataDirectory.startsWith(notesPluginRoot), "The plugin data directory must not live inside the plugin checkout.");
 
 		// 贡献装配：teacher 与 practice 各得到合法 save_note 工具与指令。
 		for (const agent of ["teacher", "practice"]) {
@@ -250,25 +246,13 @@ reported(test, "ST-S01-06", "真实宿主后端契约端到端", async () => {
 	}
 });
 
-test("notes 插件侧单元与场景测试全量通过", () => {
+test("notes 插件侧单元与场景测试全量通过", { skip: notesPluginUnavailable ?? false }, () => {
 	// 直接运行插件包内的用例：插件 npm test 会先清空结果文件，根链路不允许这样做。
-	// 父进程本身是 node:test 的子进程，会带着 NODE_TEST_CONTEXT；子进程里的 node --test
-	// 见到它就判定为「递归调用」并跳过执行，所以必须先把它从子进程环境里去掉。
-	const childEnv: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: "test" };
-	delete childEnv.NODE_TEST_CONTEXT;
+	// 用例在系统临时目录的插件副本里运行，不向插件仓库写入任何文件；
+	// 副本里的上报器经 OPENLOGOS_PROJECT_ROOT 把结果写进本仓库的结果文件。
 	let output = "";
 	try {
-		// 显式指定 TAP reporter：node --test 的默认 reporter 随 Node 版本变化
-		//（Node 22 管道输出为 tap，Node 26 起改为 spec，汇总行是「ℹ pass 19」），
-		// 下面的 /# pass (\d+)/ 只认 TAP 的「# pass N」，
-		// reporter 变了就会解析成 0，用例在插件侧全部通过时仍被判失败。
-		output = execFileSync(process.execPath, ["--test", "--test-reporter=tap", "--test-concurrency=8", "tests/backend.test.cjs", "tests/frontend.test.cjs"], {
-			cwd: path.join(repositoryRoot, "plugins/notes"),
-			maxBuffer: 32 * 1024 * 1024,
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "pipe"],
-			env: childEnv,
-		});
+		output = runNotesPluginTests();
 	} catch (error) {
 		const failure = error as { stdout?: string; stderr?: string };
 		assert.fail(`The notes plugin test suite failed:\n${failure.stdout ?? ""}\n${failure.stderr ?? ""}`);

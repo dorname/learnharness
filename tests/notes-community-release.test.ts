@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32 } from "node:zlib";
 import coreIds from "../core-plugins.json";
 import { COMMUNITY_FEED_URL, COMMUNITY_README_MARKDOWN_LIMIT, communityRepositoryFile, parseCommunityFeed, parseCommunityReadme, REPOSITORY_PATTERN } from "../src/core/community-catalog.ts";
@@ -18,29 +18,35 @@ import { readCommunityPluginZip } from "../src/server/community-plugin-zip.ts";
 import { communityReadmeReferences } from "../src/server/community-readme-references.ts";
 import { createPluginHost } from "../src/server/plugin-host.ts";
 import { checkCommunityRelease } from "../scripts/check-community-plugin.ts";
-import { packageCommunity } from "../plugins/notes/scripts/package-community.mjs";
-import { buildNotesDist } from "./notes-build.ts";
+import { buildNotesDist, notesPluginRoot, reported as reportCase } from "./notes-build.ts";
 
 const require = createRequire(import.meta.url);
 // OpenLogos 上报器：与插件包内用例共用同一份结果文件（logos/resources/verify/test-results.jsonl）。
-const { reported } = require("../plugins/notes/tests/reporter.cjs") as {
-	reported: (testFn: typeof test, id: string, name: string, fn: (context: TestContext) => Promise<void>) => void;
-};
+// Notes 插件已迁出本仓库，测试从它的源码仓库取打包器、发布配置与发布材料；找不到时用例整组跳过。
+const reported = reportCase as unknown as (testFn: typeof test, id: string, name: string, fn: (context: TestContext) => Promise<void>) => void;
 
 // 仓库根目录：从测试文件位置推导，不依赖进程工作目录。
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-// 插件根目录：源 manifest、发布配置与打包器都在这里。
-const pluginRoot = path.join(repositoryRoot, "plugins", "notes");
+// 插件根目录：源 manifest、发布配置与打包器都在插件仓库里；找不到时为空串（此时用例已被登记为跳过）。
+const pluginRoot = notesPluginRoot ?? "";
 // 打包器的命令行入口。
 const packagerScript = path.join(pluginRoot, "scripts", "package-community.mjs");
+// 打包器的导出函数：找不到插件仓库时调用即抛错。
+const packageCommunity = notesPluginRoot
+	? ((await import(pathToFileURL(packagerScript).href)) as {
+			packageCommunity: (input: { dist: string; config: Record<string, string> }) => PackagedRelease;
+		}).packageCommunity
+	: () => { throw new Error("Notes plugin checkout not found."); };
 // 本文件共享的一份新鲜构建产物：模块加载时构建一次，文件内用例共用。
-export const sharedNotesDist = buildNotesDist();
+const sharedNotesDist = notesPluginRoot ? buildNotesDist() : "";
 // 新鲜 dist 必须齐备的构建产物文件。
 const DIST_FILES = ["manifest.json", "main.js", "backend.cjs", "store.cjs", "styles.css"] as const;
-// 发布配置：仓库内的 community-release.json。
-const releaseConfig = JSON.parse(fs.readFileSync(path.join(pluginRoot, "community-release.json"), "utf8")) as {
-	id: string; repository: string; author: string; tagPrefix: string;
-};
+// 发布配置：插件仓库的 community-release.json；找不到插件仓库时给一份占位，用例不会用到它。
+const releaseConfig = notesPluginRoot
+	? (JSON.parse(fs.readFileSync(path.join(notesPluginRoot, "community-release.json"), "utf8")) as {
+			id: string; repository: string; author: string; tagPrefix: string;
+		})
+	: { id: "notes-community", repository: "", author: "", tagPrefix: "v" };
 // 宿主保留的核心插件 ID 集合：取自 core-plugins.json。
 const corePluginIds: readonly string[] = coreIds;
 // 根 package.json 的版本号：宿主当前基线版本。
@@ -338,12 +344,12 @@ function communityFixture(t: TestContext, options: { withCore?: boolean } = {}) 
 reported(test, "UT-S02-12", "测试链路新鲜构建", async () => {
 	const first = buildNotesDist();
 	const second = buildNotesDist();
-	const workspaceDist = path.join(pluginRoot, "dist");
+	const checkoutDist = path.join(pluginRoot, "dist");
 
-	// 返回路径位于系统临时目录下，且不等于仓库里的 plugins/notes/dist。
+	// 返回路径位于系统临时目录下，且不等于插件仓库的 dist。
 	for (const dist of [first, second, sharedNotesDist]) {
 		assert.ok(dist.startsWith(os.tmpdir()), `The fresh dist must live in the system temp directory: ${dist}`);
-		assert.notEqual(dist, workspaceDist, "The fresh dist must not be the workspace dist.");
+		assert.notEqual(dist, checkoutDist, "The fresh dist must not be the plugin checkout's dist.");
 	}
 	assert.notEqual(first, second, "Each fresh build must produce its own directory.");
 
@@ -358,7 +364,7 @@ reported(test, "UT-S02-12", "测试链路新鲜构建", async () => {
 			"The fresh manifest must be byte-identical to the source manifest.",
 		);
 		const manifest = JSON.parse(fs.readFileSync(path.join(dist, "manifest.json"), "utf8")) as { id: string };
-		assert.equal(manifest.id, "notes", "The fresh manifest must keep the core plugin id.");
+		assert.equal(manifest.id, "notes", "The fresh manifest must keep the source manifest id.");
 		// backend.cjs 必须能被真实 require，并导出 activate。
 		const backend = require(path.join(dist, "backend.cjs")) as { activate?: unknown };
 		assert.equal(typeof backend.activate, "function", "The fresh backend must export activate().");
@@ -508,7 +514,6 @@ reported(test, "UT-S02-03", "包内 manifest 仅 id 被改写", async t => {
 	assert.equal(after.manifest, before.manifest, "The source manifest must not change.");
 	assert.equal(after.core, before.core, "core-plugins.json must not change.");
 	const registered = JSON.parse(fs.readFileSync(corePluginsPath, "utf8")) as string[];
-	assert.ok(registered.includes("notes"), "core-plugins.json must still register notes.");
 	assert.ok(!registered.includes(releaseConfig.id), "core-plugins.json must not register the community id.");
 });
 
@@ -576,9 +581,11 @@ reported(test, "UT-S02-05", "listing 片段合法且不与保留 ID 冲突", asy
 	assert.equal(parsed.releases[0]!.asset, `notes-community-${packaged.manifest.version}.zip`);
 	assert.deepEqual(parsed.releases[0]!.sha256, createHash("sha256").update(packaged.zip).digest("hex"));
 
-	// 对照：核心登记的 ID 不能作为社区 ID 发布。
+	// 对照：核心登记的 ID 不能作为社区 ID 发布。notes 已不在登记之列，所以取一个真实的核心 ID。
+	const reservedId = corePluginIds[0]!;
+	assert.notEqual(reservedId, listing.id);
 	assert.throws(
-		() => parseCommunityFeed({ schemaVersion: 1, plugins: [{ ...listing, id: "notes" }] }, corePluginIds),
+		() => parseCommunityFeed({ schemaVersion: 1, plugins: [{ ...listing, id: reservedId }] }, corePluginIds),
 		/Invalid community catalog listing/,
 	);
 });
@@ -679,7 +686,7 @@ reported(test, "UT-S02-07", "不安全输入被拒", async t => {
 	const missingOutput = path.join(parent, "missing-dist-out");
 	const missingRun = runPackager(["--dist", path.join(parent, "missing-dist"), "--out", missingOutput]);
 	assert.notEqual(missingRun.status, 0, "The packager must fail when the build output directory is missing.");
-	assert.match(missingRun.stderr, /Run "npm --prefix plugins\/notes run build" first\./, "The standard error must tell the user to build the plugin first.");
+	assert.match(missingRun.stderr, /Run "npm run build" first\./, "The standard error must tell the user to build the plugin first.");
 	assert.ok(!fs.existsSync(missingOutput) || fs.readdirSync(missingOutput).length === 0, "The failed run must not leave any file behind.");
 });
 
@@ -819,8 +826,8 @@ reported(test, "ST-S02-04", "不合规包被宿主拒绝且不留文件", async 
 	assert.match(mismatch.body.error ?? "", /does not match the catalog checksum/);
 	assertNoLeftovers();
 
-	// C：listing 的 ID 改为核心保留 ID：整个 feed 不可解析。
-	fixture.setListing({ ...compliant.listing, id: "notes" } as ReleaseListing);
+	// C：listing 的 ID 改为核心保留 ID（notes 已不在登记之列，取一个真实的核心 ID）：整个 feed 不可解析。
+	fixture.setListing({ ...compliant.listing, id: corePluginIds[0]! } as ReleaseListing);
 	const browse = await fixture.browse();
 	assert.equal(browse.status, 503, "A listing with a reserved id must make the catalog unavailable.");
 	assert.match(JSON.stringify(browse.body), /The community plugin catalog is unavailable/);
@@ -880,9 +887,10 @@ reported(test, "UT-S02-10", "自检拒绝路径", async t => {
 		{
 			key: "F", expected: "listing 合法性",
 			mutate(variant) {
+				// 与保留 ID 冲突：notes 已不在登记之列，取一个真实的核心 ID。
 				const manifest = readReleaseManifest(variant.manifestPath);
-				manifest.id = "notes";
-				manifest.listing.id = "notes";
+				manifest.id = corePluginIds[0]!;
+				manifest.listing.id = corePluginIds[0]!;
 				writeReleaseManifest(variant.manifestPath, manifest);
 			},
 		},
@@ -969,7 +977,7 @@ reported(test, "ST-S02-01", "发布流水线端到端：打包 → 自检", asyn
 		"The output directory must hold exactly the archive and the release manifest.",
 	);
 
-	// 清单含功能规格 §4.6 的全部字段。
+	// 清单含发布清单格式的全部字段（契约见插件仓库的规格副本 feature-community-release.md §4.6）。
 	const manifest = readReleaseManifest(path.join(out, "release-manifest.json"));
 	for (const key of ["schemaVersion", "id", "version", "generatedAt", "zip", "bytes", "sha256", "sourceManifest", "files", "listing"]) {
 		assert.ok(key in manifest, `The release manifest must contain ${key}.`);
@@ -998,7 +1006,7 @@ reported(test, "ST-S02-05", "干净检出从零构建并发布", async t => {
 	const root = makeTempDirectory(t, "lh-notes-clean-");
 	const copy = path.join(root, "notes");
 
-	// 干净副本：只复制 src/、scripts/、manifest.json、community-release.json（不含 dist/build/node_modules/.sdk/data）。
+	// 干净副本：只复制插件仓库下的 src/、scripts/、manifest.json、community-release.json（不含 dist/build/node_modules/.sdk/data）。
 	fs.mkdirSync(copy, { recursive: true });
 	fs.cpSync(path.join(pluginRoot, "src"), path.join(copy, "src"), { recursive: true });
 	fs.cpSync(path.join(pluginRoot, "scripts"), path.join(copy, "scripts"), { recursive: true });
@@ -1011,16 +1019,16 @@ reported(test, "ST-S02-05", "干净检出从零构建并发布", async t => {
 	const build = spawnSync(process.execPath, ["scripts/build.mjs"], { cwd: copy, env: childEnv, encoding: "utf8" });
 	assert.equal(build.status, 0, `The clean copy must build: ${build.stderr}`);
 
-	// 用仓库内打包器对副本 dist 打包。
+	// 用插件仓库的打包器对副本 dist 打包。
 	const out = path.join(copy, "out");
 	const pack = runPackager(["--dist", path.join(copy, "dist"), "--out", out]);
 	assert.equal(pack.status, 0, `The packager must succeed: ${pack.stderr}`);
 
-	// 用仓库根自检检查副本清单。
+	// 用本仓库根的自检检查副本清单。
 	const check = runSelfCheck([path.join(out, "release-manifest.json")]);
 	assert.equal(check.status, 0, `The self check must pass: ${check.stdout}${check.stderr}`);
 
-	// 与同一测试内对工作区新鲜构建 dist 打包得到的 ZIP 比较：同输入必须字节级一致。
+	// 与同一测试内对新鲜构建 dist 打包得到的 ZIP 比较：同输入必须字节级一致。
 	const version = (JSON.parse(fs.readFileSync(path.join(pluginRoot, "manifest.json"), "utf8")) as { version: string }).version;
 	const copyZip = fs.readFileSync(path.join(out, `notes-community-${version}.zip`));
 	const workspaceZip = packageRelease().zip;
@@ -1028,7 +1036,7 @@ reported(test, "ST-S02-05", "干净检出从零构建并发布", async t => {
 });
 
 reported(test, "UT-S02-09", "发布 README 满足应用内渲染约束", async t => {
-	const readmePath = path.join(pluginRoot, "community-README.md");
+	const readmePath = path.join(pluginRoot, "README.md");
 	const bytes = fs.readFileSync(readmePath);
 	const markdown = bytes.toString("utf8");
 	const repository = releaseConfig.repository;
@@ -1067,20 +1075,18 @@ reported(test, "UT-S02-09", "发布 README 满足应用内渲染约束", async t
 });
 
 reported(test, "UT-S02-11", "发布材料与命令齐备且相互一致", async t => {
-	// 一键发布命令：三段以 && 串联。
+	// 发布命令已随插件迁出：本仓库的根 package.json 不再有一键发布脚本，构建与打包在插件仓库里。
 	const rootPackage = JSON.parse(fs.readFileSync(path.join(repositoryRoot, "package.json"), "utf8")) as { scripts: Record<string, string> };
-	const command = rootPackage.scripts["plugins:release-community"];
-	assert.equal(typeof command, "string", "The root package.json must define plugins:release-community.");
-	assert.ok(command, "The root package.json must define plugins:release-community.");
+	assert.ok(!("plugins:release-community" in rootPackage.scripts), "The host repository must not keep a notes release command.");
+
+	// 插件仓库的脚本：release 以 && 串联构建与打包两段；test 限制并发。
+	const pluginScripts = (JSON.parse(fs.readFileSync(path.join(pluginRoot, "package.json"), "utf8")) as { scripts: Record<string, string> }).scripts;
 	assert.deepEqual(
-		command.split(" && "),
-		[
-			"npm --prefix plugins/notes run build",
-			"node plugins/notes/scripts/package-community.mjs",
-			"tsx scripts/check-community-plugin.ts plugins/notes/build/community/release-manifest.json",
-		],
-		"The release command must chain the build, the packaging and the self check.",
+		pluginScripts.release?.split(" && "),
+		["node scripts/build.mjs", "node scripts/package-community.mjs"],
+		"The plugin release command must chain the build and the packaging.",
 	);
+	assert.match(pluginScripts.test ?? "", /--test-concurrency=\d+/, "The plugin test command must limit the test concurrency.");
 
 	// 发布配置：ID 不与核心登记冲突，仓库地址与 tag 前缀合法。
 	assert.equal(releaseConfig.id, "notes-community");
@@ -1088,28 +1094,32 @@ reported(test, "UT-S02-11", "发布材料与命令齐备且相互一致", async 
 	assert.match(releaseConfig.repository, REPOSITORY_PATTERN);
 	assert.ok(releaseConfig.tagPrefix === "" || releaseConfig.tagPrefix === "v", "The tag prefix must be empty or \"v\".");
 
-	// 两份发布材料存在且非空，其中出现的仓库地址逐字一致。
-	const readme = fs.readFileSync(path.join(pluginRoot, "community-README.md"), "utf8");
+	// 两份发布材料存在且非空。README 只提发布仓库；发布清单文档至少指向发布仓库——
+	// 社区目录的收录申请要开在上游仓库，所以它里面还会出现上游仓库的地址。
+	const readme = fs.readFileSync(path.join(pluginRoot, "README.md"), "utf8");
 	const release = fs.readFileSync(path.join(pluginRoot, "RELEASE.md"), "utf8");
-	assert.ok(readme.trim().length > 0, "The community README must not be empty.");
+	assert.ok(readme.trim().length > 0, "The release README must not be empty.");
 	assert.ok(release.trim().length > 0, "The release document must not be empty.");
+	const addressPattern = /https:\/\/github\.com\/[A-Za-z0-9._-]*[A-Za-z0-9_-](?:\/[A-Za-z0-9._-]*[A-Za-z0-9_-])*/g;
 	const expectedAddress = `https://github.com/${releaseConfig.repository}`;
-	for (const [name, text] of [["community-README.md", readme], ["RELEASE.md", release]] as const) {
-		const addresses = text.match(/https:\/\/github\.com\/[A-Za-z0-9._-]*[A-Za-z0-9_-](?:\/[A-Za-z0-9._-]*[A-Za-z0-9_-])*/g) ?? [];
-		assert.ok(addresses.length > 0, `${name} must point at the published repository.`);
-		for (const address of addresses) assert.equal(address, expectedAddress, `${name} must only mention the published repository: ${address}`);
-	}
+	const readmeAddresses: string[] = readme.match(addressPattern) ?? [];
+	assert.ok(readmeAddresses.length > 0, "README.md must point at the published repository.");
+	for (const address of readmeAddresses) assert.equal(address, expectedAddress, `README.md must only mention the published repository: ${address}`);
+	const releaseAddresses: string[] = release.match(addressPattern) ?? [];
+	assert.ok(releaseAddresses.includes(expectedAddress), "RELEASE.md must point at the published repository.");
 
-	// 发布清单文档的八个章节。
-	for (const heading of ["发布前检查", "生成发布材料", "准备公开仓库", "上传 Release", "提交 listing", "发布后验证", "回滚", "自检失败对照"]) {
+	// 发布清单文档的十个章节。
+	for (const heading of ["发布前检查", "跑测试", "生成发布材料", "合规自检", "提交并推送", "上传 Release", "提交 listing", "发布后验证", "回滚", "自检失败对照"]) {
 		assert.ok(release.includes(heading), `The release document must contain the "${heading}" section.`);
 	}
 	assert.ok(!release.includes("git@"), "The release document must not contain SSH addresses.");
 
-	// 插件版本号：源 manifest 与插件 package.json 一致。
+	// 插件版本号：源 manifest、插件 package.json 与 package-lock.json 三处一致。
 	const sourceManifest = JSON.parse(fs.readFileSync(path.join(pluginRoot, "manifest.json"), "utf8")) as { version: string };
 	const pluginPackage = JSON.parse(fs.readFileSync(path.join(pluginRoot, "package.json"), "utf8")) as { version: string };
+	const pluginLock = (JSON.parse(fs.readFileSync(path.join(pluginRoot, "package-lock.json"), "utf8")) as { packages: { "": { version: string } } }).packages[""].version;
 	assert.equal(pluginPackage.version, sourceManifest.version, "The plugin package and the source manifest must share one version.");
+	assert.equal(pluginLock, sourceManifest.version, "The plugin lockfile and the source manifest must share one version.");
 });
 
 reported(test, "ST-S02-02", "社区版经 Browse 安装并启用", async t => {
@@ -1123,8 +1133,8 @@ reported(test, "ST-S02-02", "社区版经 Browse 安装并启用", async t => {
 	const archive = fs.readFileSync(path.join(out, String(manifest.zip)));
 	assert.equal(manifest.sha256, createHash("sha256").update(archive).digest("hex"), "The manifest checksum must match the archive.");
 
-	// 公开仓库里的 pinned README：仓库内的 community-README.md 原文，固定到 40 位提交 sha。
-	const readmeMarkdown = fs.readFileSync(path.join(pluginRoot, "community-README.md"), "utf8");
+	// 公开仓库里的 pinned README：插件仓库根 README.md 的原文，固定到 40 位提交 sha。
+	const readmeMarkdown = fs.readFileSync(path.join(pluginRoot, "README.md"), "utf8");
 	const readmeSource = { commit: "a".repeat(40), path: "README.md" };
 
 	const fixture = communityFixture(t);
